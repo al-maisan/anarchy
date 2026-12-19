@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo/anarchy-logo.svg" alt="anarchy logo" width="128"></p>
+
 # anarchy
 
 A self-hosted booking page for CalDAV calendars: guests pick a free slot,
