@@ -2,7 +2,7 @@
 
 <img src="logo/anarchy-logo.svg" alt="anarchy logo" width="120">
 
-A self-hosted booking page for CalDAV calendars on Radicale, for one operator and up to 100 invited people: how it is designed (design v4.9b).
+A self-hosted booking page for CalDAV calendars on Radicale, for one operator and up to 100 invited people: how it is designed.
 
 **Contents**
 
@@ -69,13 +69,13 @@ Design sections [1](design.md#1-goal-and-scope) and [11](design.md#11-project-de
 | Operator, tenant, guest | Runs the instance; one invited person with a booking page and a Radicale account; anyone who books |
 | Page name | `/<name>/`: a name plus 6 random characters, e.g. `anna-k7q2x9` |
 | CalDAV | A protocol to read and write calendars over HTTP |
-| Radicale | The one CalDAV server (3.5.3 or newer); every tenant has an account |
+| Radicale | The one CalDAV server (3.5.3; a newer version only after the rights tests pass against it in CI); every tenant has an account |
 | anarchy-api | The public part: turns HTTP into inbox entries |
 | anarchy-core | The private part: state, keys, calendar work, mail |
 | `pull` | Core connects to anarchy-api and fetches entries; the api never connects out |
 | Epoch | The number of a master key (`master.1`, `master.2`, …) |
 | Event mark | An HMAC on a booking event that proves core wrote it |
-| `rebuild` / `warm` | Rebuild request state from marked events / read every calendar once to fill Radicale's cache |
+| `rebuild` / `warm` | Rebuild request state from marked events / read each tenant's busy calendar and bookings once to fill Radicale's cache |
 | HMAC | A keyed hash: proves a message came from a key holder |
 | ALTCHA | A proof-of-work widget: the browser solves a small puzzle |
 | Micro-VM, KVM, QEMU | A tiny VM with one program; the kernel's VM support; the program that runs the VM |
@@ -111,7 +111,7 @@ flowchart LR
 
 - One binary `anarchy`, with subcommands `api`, `core`, `check`, `rebuild` and more.
 - **anarchy-api** has no network of its own and holds no credentials for calendars or mail.
-- **anarchy-core** is a oneshot job, one process for all tenants; it holds every secret.
+- **anarchy-core** is a oneshot job, one process for all tenants; it holds every secret, except the api's ALTCHA key and the helper's probe password.
 
 <details><summary>Notes</summary>
 
@@ -133,7 +133,7 @@ Design section [2](design.md#2-architecture). The subcommand is chosen before an
 
 - Refused names: reserved names, names already in Radicale's users file, deleted names (kept for ever, never reused).
 - An unknown name gets the **same 404** as a never-used name.
-- An error in one tenant's turn ends **only that turn**; its page goes stale and recovers by itself.
+- An error in one tenant's turn ends **only that turn**; it is tried again at the next slot refresh. The page goes stale only if the turns keep failing, and recovers by itself. A killed run puts that tenant on hold for 1 hour.
 
 <details><summary>Notes</summary>
 
@@ -183,6 +183,7 @@ sequenceDiagram
   G->>A: POST book with name, email, note and ALTCHA
   A-->>G: 202 received, not booked
   C->>A: pull the inbox entry
+  C->>A: push the known request IDs
   C->>M: confirm mail with link, in the send phase
   M-->>G: confirm mail
   G->>A: button press sends POST confirm with ALTCHA
@@ -220,7 +221,7 @@ Token = `<request-id>.<mac>`
 | Safe from link scanners | Opening the page does nothing; a button press sends the `POST` |
 
 - **Video room:** purpose `video`, 26 characters `[a-z2-7]` (130 bits). The URL is saved when the booking is made, so a key change never moves a room.
-- **Never-mail link:** no request ID, its own key, never rotated.
+- **Never-mail link:** no request ID, its own key, not rotated with the master key.
 
 <details><summary>Notes</summary>
 
@@ -249,6 +250,7 @@ stateDiagram-v2
   booked --> cancelling: cancel
   booked --> rescheduling: move checks ok
   rescheduling --> booked: move decided
+  rescheduling --> cancelled: clean 404 during a move
   cancelling --> cancelled: DELETE ok, or 404
   cancelling --> booked: cancel deadline passed
   booked --> cancelled: event gone, clean 404
@@ -271,20 +273,20 @@ Design [3.5](design.md#35-anarchy-core-private-part) and [3.13](design.md#313-op
 flowchart LR
   B["booked"] -->|"checks ok, state written"| RS["rescheduling"]
   RS -->|"PUT 2xx, or GET shows the new time"| BN["booked, new slot"]
-  RS -->|"3 PUTs fail, GET shows the old time"| BO["booked, old slot, mail"]
+  RS -->|"GET shows the old time, after 3 PUTs or at the deadline"| BO["booked, old slot, mail"]
   RS -->|"GET shows a third time"| BT["booked, old slot in state, mail"]
-  RS -->|"GET gives a clean 404"| X["cancelled, mail"]
+  RS -->|"GET gives a clean 404"| CX["cancelled, mail"]
   RS -->|"no clean GET"| RS
 ```
 
 - **Guest:** Reschedule link in the booked mail. At most 2 moves per booking (default), not later than the notice for moving. No second confirm mail.
 - **Tenant:** own links in the notice mail (`host-reschedule`, `host-cancel`). Host moves do not count toward the guest's limit.
 - The **event's time** decides the result, everywhere. Both slots stay blocked during a move.
-- `generation` +1 per move, so old links stop working. `sequence` +1, so mail apps move the entry.
+- `generation` +1 per move, so old links stop working. `sequence` +1, so mail apps move the entry (seen in Gmail).
 
 <details><summary>Notes</summary>
 
-Design [3.19](design.md#319-rescheduling). The move is one `PUT` of the same event (same `UID`) with `If-Match`. Core accepts the current and up to 3 older generations; a used old link gets one "use your latest mail" mail per day. A cancel during a move waits (`cancel_pending`). Dragging an event in the calendar tells nobody: tenants use their links.
+Design [3.19](design.md#319-rescheduling). The move is one `PUT` of the same event (same `UID`) with `If-Match`. Only the current generation works; up to 3 older ones are recognised, and a used old link gets one "use your latest mail" mail per day. A cancel during a move waits (`cancel_pending`). Dragging an event in the calendar tells nobody: tenants use their links.
 
 </details>
 
@@ -349,7 +351,7 @@ Every booking event carries a mark `<epoch>.<mac>`: an HMAC with the tenant key 
 | Event is newer (`sequence`, `generation`, epoch) | Takes the event's values |
 | State is newer | Leaves it as it is |
 
-**Restore order:** put the state backup back (any age) → `rebuild` all tenants → `warm` (if Radicale was restored too) → `check`. Without a backup: `rebuild` → `warm` → `check`; this path always works.
+**Restore order:** put the state backup back (any age) → `rebuild` all tenants → `warm` (if Radicale was restored too) → `check`. Without a backup: `rebuild` → `warm` → `check`; this always gets the booked requests back. Open requests, counters and the never-mail list need the backup.
 
 <details><summary>Notes</summary>
 
@@ -366,7 +368,7 @@ anarchy-api only turns HTTP into inbox entries and **decides nothing that matter
 | If this is broken | The attacker gets |
 |---|---|
 | Static files | Nothing (read-only bytes) |
-| anarchy-api | Slots and public config of every tenant, all tenant names; can write capped inbox entries and drop unread ones. No credentials; guest details only in memory until core pulls them |
+| anarchy-api | Slots and public config of every tenant, all tenant names; can write capped inbox entries and drop unread ones. No calendar or mail credentials (it holds `sync_key` and its own ALTCHA key); guest details only in memory until core pulls them |
 | anarchy-core | Everything it holds: service passwords, mail login, master keys, never-mail key, guest state. Outbound limited to Radicale, SMTP, sync and fixed resolvers |
 | A tenant's Radicale login | That tenant's calendar, contacts and bookings; nothing of others while the rights hold |
 | anarchy-provision | Root; so it is small, takes one checked name and is not reachable from the network |
@@ -419,7 +421,7 @@ Design [3.9](design.md#39-hand-over-pull) and [3.12](design.md#312-hardening-det
 
 <details><summary>Notes</summary>
 
-Design [3.17](design.md#317-radicale-accounts-rights-the-helper). This exact file was run against Radicale 3.5.3. No other Radicale user may start with `svc_`. On any wrong probe answer the item is deleted, an alert is raised and the command refuses. The positive control makes sure a broken probe cannot pass by getting 403 everywhere. Radicale before 3.8.2 has no busy-only right, so anarchy reads full events of the busy calendar.
+Design [3.17](design.md#317-radicale-accounts-rights-the-helper). This exact file was run against Radicale 3.5.3. No other Radicale user may start with `svc_`. If a write probe gets 2xx or 412 (the item was written), the item is deleted, an alert is raised and the command refuses; any other wrong answer fails the probe. The positive control makes sure a broken probe cannot pass by getting 403 everywhere. Radicale before 3.8.2 has no busy-only right, so anarchy reads full events of the busy calendar.
 
 </details>
 
@@ -432,19 +434,18 @@ flowchart TB
   API["anarchy api: unprivileged, no capabilities, seccomp"] --> GK["Guest kernel, lockdown=confidentiality"]
   GK -->|"path a"| KVM["Bug in KVM, inside the host kernel"]
   GK -->|"path b"| Q["QEMU escape: sandboxed, own user"]
-  Q --> HK["plus a host kernel bug"]
   KVM --> HOST["Host"]
-  HK --> HOST
+  Q --> HOST
 ```
 
 - **Inside:** a copy of the host distribution's kernel and an initramfs with only the static `anarchy` binary. No disk, no shell, no package manager.
 - **Devices:** one virtio-net (host-only tap), virtio-rng, a serial console.
-- **Secrets:** only `sync_key`, in a small second cpio; the ALTCHA key is random at each start.
+- **Secrets:** only `sync_key`, in a small second cpio (to verify on the target); the ALTCHA key is random at each start.
 - **Tap:** rules match it by interface name; from the guest only replies; no forwarding.
 
 <details><summary>Notes</summary>
 
-Design [3.10](design.md#310-running-anarchy-api-in-a-micro-vm-examplesmicrovm) and [3.12](design.md#312-hardening-details). `anarchy init` is PID 1: it loads modules, sets up the interface by netlink, turns off module loading, then starts the api. When the api exits, init powers off the VM and systemd restarts it. The project ships only the build script, never a ready image. A firewall watchdog stops the VM if the rules vanish; nothing restarts it automatically.
+Design [3.10](design.md#310-running-anarchy-api-in-a-micro-vm-examplesmicrovm) and [3.12](design.md#312-hardening-details). `anarchy init` is PID 1: it loads modules, sets up the interface by netlink, turns off module loading, then starts the api (module list, netlink set-up, seccomp with lockdown and the `microvm` machine type: to verify on the target). QEMU's sandbox covers only the QEMU path, not the host's KVM code. When the api exits, init powers off the VM and systemd restarts it. The project ships only the build script, never a ready image. If the rules vanish, a firewall watchdog first loads them again; only if that fails it stops the VM, and nothing restarts it automatically.
 
 </details>
 
@@ -466,7 +467,7 @@ flowchart LR
 | `keys retire <epoch>` | Removes an old key once nothing uses it. `--force` re-keys live requests and mails new links |
 | `keys replace-all` | After a leak: moves every live request to one new epoch. Safe to run again after a crash |
 
-**The never-mail key is separate and never rotated.** It covers the never-mail link and list, tenant labels and the per-address counter.
+**The never-mail key is separate and not rotated with the master key.** Changing it after a leak empties the list. It covers the never-mail link and list, tenant labels and the per-address counter.
 
 <details><summary>Notes</summary>
 
@@ -486,6 +487,7 @@ Design [3.3](design.md#33-tokens-and-video-rooms) and [3.13](design.md#313-opera
 | Unconfirmed and expired requests | Request state | 2 days |
 | Per-IP counters | Salted hashes, memory only, only with `trusted_proxy` | Short life, never on disk |
 | Never-mail list | Keyed hashes of addresses | Never reset |
+| Tenant export files | Guest data, in a root-only directory | Until the operator deletes them; `status` lists those older than 30 days |
 | Status, alerts, summary | Counts only; tenants as labels | – |
 
 - No tracking, no guest accounts, no IP logging by anarchy.
@@ -504,7 +506,7 @@ Design [3.7](design.md#37-field-rules-anarchy-api-and-again-anarchy-core), [3.8]
 
 | Defence | Rule |
 |---|---|
-| Proof-of-work | ALTCHA on every `POST`; the challenge is bound to page and route; replay cache fail-closed (full → 503) |
+| Proof-of-work | ALTCHA on every `POST`; the challenge is bound to page and route (to verify); replay cache fail-closed (full → 503) |
 | Per address | Lower case, `+tag` removed (Gmail dots too); 3 confirm mails a day and 2 future bookings per page; 6 a day service-wide |
 | Per tenant | Booking caps: 50 % of the slots, 10 a day, 30 a week → that page paused + alert; 150 state files |
 | Per api | Backlog 20 entries per tenant; in-flight requests 4 per tenant, 32 global; 64 connections |
@@ -545,14 +547,14 @@ Design [3.12](design.md#312-hardening-details), [3.16](design.md#316-tenants-in-
 
 ## Public API defences: deny by default, fail closed
 
-Mapped to the OWASP API Security Top 10 (2023); target OWASP ASVS 4.0.3 level 2.
+Mapped to the OWASP API Security Top 10 (2023); target OWASP ASVS 4.0.3 level 2 for V5, V7, V13 and V14.4.
 
 | Defence | Rule |
 |---|---|
 | Eight routes per page | `GET` slots, config, challenge; `POST` book, confirm, cancel, reschedule, nomail; else 405 or 404 |
 | Strict input | URL ≤ 512 bytes, no query string; headers ≤ 8 KB; body ≤ 16 KB; strict JSON, no unknown or duplicate keys |
 | No accounts | Only HMAC tokens and the signed sync API |
-| No oracles | Token routes always answer 202; input is never echoed |
+| No oracles | Token routes answer 202 for every well-formed token (400 for a bad form, 503 under back-pressure); input is never echoed |
 | Strict headers | HSTS, `no-store`, `nosniff`; no CORS, no cookies, no `Server` banner |
 | Locked-down browser app | CSP `'self'`, Trusted Types, Subresource Integrity, no third-party requests |
 | No outbound calls from the api | Core calls only configured hosts (no SSRF) |
@@ -572,11 +574,11 @@ Design [3.15](design.md#315-public-api-baseline). The rules are enforced in anar
 ```mermaid
 flowchart LR
   C["anarchy-core"] --> S["status.json, counts only"]
-  C --> O["alerts outbox"]
+  C --> OUT["alerts outbox"]
   C --> D["daily summary"]
-  D --> O
-  O --> AS["alert sender: own user, outbox is untrusted"]
-  AS --> CH["deployment's alert channel"]
+  D --> OUT
+  OUT --> AS["alert sender: own user, outbox is untrusted"]
+  AS --> CH["alert channel of the deployment"]
   AS --> HB["heartbeat file, served by the proxy"]
   WD["watchdog timer"] -->|"reads"| S
   WD --> CH
@@ -606,7 +608,7 @@ Design [3.13](design.md#313-operations-and-fault-handling) and [3.14](design.md#
 | SMTP down | 3 mails in a row fail (timeout or 4xx), or any 5xx | A mail is accepted |
 | mail budget | Confirm or total budget at 80 %, again at 100 % | The next day |
 | stuck request | In `confirmed`, `booking`, `cancelling` or `rescheduling` over 30 min | It leaves that state |
-| tenant failing | Turn errors, or slots not refreshed for 6 h | Its slots were refreshed |
+| tenant failing | Turns fail with a parse error, a cap or a panic, or slots stay unrefreshed for 6 h | Its slots were refreshed |
 | tenant on hold | A killed run named this tenant | The hold ends |
 
 - Kind, time and counts only; never guest data. Tenant alerts: at most 3 per tenant per day, 20 in all.
@@ -626,7 +628,7 @@ A selection from the table in design [3.14](design.md#314-monitoring-status-file
 - Licence **AGPL-3.0-or-later**, an SPDX line in every source file; `examples/` under MIT.
 - A "Source" link in the page footer with version and commit (AGPL-3.0 section 13). A modified build needs `source_url`.
 - Outside contributions under a CLA; no outside PR is merged before its text and check exist.
-- **Neutral by rule:** no real host, domain, address, person or time zone; examples use `example.org`.
+- **Neutral by rule:** no real host, domain, address, person or time zone; examples use `example.org`. Two written exceptions: the module path and the maintainer's identity.
 - **Pre-push word check:** a local hook checks content, file names, messages, authors, trailers and branch names against a private word list.
 - **Build:** Go 1.27 with a pinned toolchain, `CGO_ENABLED=0`, `-trimpath`, reproducible; signed tags and checksums.
 
@@ -662,7 +664,7 @@ Design section [10](design.md#10-verification-status-as-of-2026-12-19), "Verific
 
 1. **The public part decides nothing.** anarchy-api only turns HTTP into capped inbox entries.
 2. **Every tenant is walled off:** own page name, key, state and limits; nobody learns of others.
-3. **Core pulls, in a fixed 60 s run:** pull, turns, push, send.
+3. **Core pulls, in a 60 s budget:** pull, turns, push, send.
 4. **State first; rebuild never goes back:** GET on resume, marked events recover lost state.
 5. **Many walls, not one:** isolation levels, sandboxes, nft by user, rights probe.
 
