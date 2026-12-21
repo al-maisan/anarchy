@@ -69,9 +69,36 @@ file_names() {
 	fi | tr '\000' '\n'
 }
 
+# bad_headers <object text> <allowed names, a regex>: prints the names of
+# header lines (before the first blank line; continuation lines start with a
+# space) that are not allowed. Extra headers (e.g. mergetag) carry free text.
+bad_headers() {
+	awk -v ok="^($2)$" '
+		/^$/ { exit }
+		/^ / { next }
+		{ if ($1 !~ ok) print $1 }
+	' <<<"$1"
+}
+
+# sig_has_armor_headers <text>: 0 when the last signature block has armor
+# header lines (e.g. "Comment:"): free text that is not signed. In a commit
+# header the block starts on the "gpgsig" line and goes on with lines that
+# start with a space.
+sig_has_armor_headers() {
+	awk '
+		{ l[NR] = $0 }
+		/^(gpgsig(-sha256)? | ?)-----BEGIN (PGP|SSH) SIGNATURE-----$/ { last = NR }
+		END { exit !(last && l[last + 1] !~ /^ ?$/) }
+	' <<<"$1"
+}
+
 check_commit() {
-	local c=$1 s ident
+	local c=$1 s ident raw extra
 	s=$(git rev-parse --short "$c")
+	raw=$(git cat-file commit "$c")
+	extra=$(bad_headers "$raw" 'tree|parent|author|committer|encoding|gpgsig|gpgsig-sha256')
+	[ -z "$extra" ] || bad "commit $s: header not allowed: $(tr '\n' ' ' <<<"$extra")"
+	sig_has_armor_headers "$raw" && bad "commit $s: signature has armor header lines (e.g. Comment:); not allowed"
 	for ident in "$(git log -1 --format='%an <%ae>' "$c")" "$(git log -1 --format='%cn <%ce>' "$c")"; do
 		gate_identity_ok "$ident" || bad "commit $s: author or committer is not an allowed identity"
 	done
@@ -106,6 +133,11 @@ check_tag() {
 		depth=$((depth + 1))
 		[ "$depth" -le 10 ] || { bad "$ref: tag chain too long"; return; }
 		obj=$(git cat-file tag "$sha")
+		local extra
+		extra=$(bad_headers "$obj" 'object|type|tag|tagger')
+		[ -z "$extra" ] || bad "$ref: tag header not allowed: $(tr '\n' ' ' <<<"$extra")"
+		sig_has_armor_headers "$obj" && bad "$ref: tag signature has armor header lines (e.g. Comment:); not allowed"
+		sed -n 's/^tag //p' <<<"$obj" | gate_scan "$ref name in the tag object" || bad "$ref: the tag object's name holds private words"
 		tagger=$(sed -n 's/^tagger \(.*>\) [0-9]\{1,\} \([+-][0-9]\{4\}\)$/\1|\2/p' <<<"$obj")
 		gate_identity_ok "${tagger%|*}" || bad "$ref: tagger is not an allowed identity"
 		[ "${tagger#*|}" = +0000 ] || bad "$ref: tag date is not in UTC (+0000)"

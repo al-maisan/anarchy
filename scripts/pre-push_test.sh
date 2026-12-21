@@ -250,6 +250,52 @@ git push -q origin v-expired 2>/dev/null && fail "tag signature by an expired ke
 printf '%s\n' "$key" >"$ANARCHY_GATE_DIR/signing-key"
 git checkout -q main
 
+# Armor header lines in a signature carry unsigned free text: refused, also
+# when clean.
+k=0
+for comment in "secretword" "hello"; do
+	k=$((k + 1))
+	printf 'comment %s\n' "$comment" >>"$GNUPGHOME/gpg.conf"
+	git checkout -q -b "armor-$k" main
+	add a.txt "hello"
+	git tag -s -m "release" "v-armor-$k" main 2>/dev/null
+	sed -i '/^comment /d' "$GNUPGHOME/gpg.conf"
+	git push -q origin "armor-$k" 2>/dev/null && fail "commit signature with armor header ($comment)"
+	git push -q origin "v-armor-$k" 2>/dev/null && fail "tag signature with armor header ($comment)"
+	git checkout -q main
+done
+
+# signed_commit_with <header line>: a validly signed commit on main that
+# carries one extra header; prints its id.
+signed_commit_with() {
+	local body sig now
+	now="$(date +%s) +0000"
+	body=$(printf 'tree %s\nparent %s\nauthor %s %s\ncommitter %s %s\n%s\n\nchange\n' \
+		"$(git rev-parse 'main^{tree}')" "$(git rev-parse main)" "$name <$email>" "$now" "$name <$email>" "$now" "$1")
+	sig=$(printf '%s\n' "$body" | gpg --batch --quiet -bsa -u "$key" 2>/dev/null | sed '1!s/^/ /')
+	{
+		printf '%s\n' "$body" | sed '/^$/,$d'
+		printf 'gpgsig %s\n\n' "$sig"
+		printf '%s\n' "$body" | sed '1,/^$/d'
+	} | git hash-object -t commit -w --literally --stdin
+}
+c=$(signed_commit_with "x-note hello")
+[ "$(git log -1 --format=%G? "$c")" = G ] || fail "test setup: hand-made commit not validly signed"
+git update-ref refs/heads/extra-header "$c"
+git push -q origin extra-header 2>/dev/null && fail "commit with an extra header"
+git update-ref refs/heads/merge-tag "$(signed_commit_with "mergetag object $(git rev-parse main)")"
+git push -q origin merge-tag 2>/dev/null && fail "commit with a mergetag header"
+
+# A signed tag object whose inner name differs from the ref name.
+tagbody=$(printf 'object %s\ntype commit\ntag secretword\ntagger %s %s +0000\n\nrelease\n' \
+	"$(git rev-parse main)" "$name <$email>" "$(date +%s)")
+t=$( {
+	printf '%s\n' "$tagbody"
+	printf '%s\n' "$tagbody" | gpg --batch --quiet -bsa -u "$key" 2>/dev/null
+} | git mktag)
+git update-ref refs/tags/v-objname "$t"
+git push -q origin v-objname 2>/dev/null && fail "word in the tag object's name"
+
 # Config: missing, wrong mode, symlink, broken values.
 git checkout -q -b cfg main
 add a.txt "config tests"
