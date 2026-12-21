@@ -239,7 +239,7 @@ Optional (isolation level 3, 3.21), for hosts that hold other sensitive data.
 - CLI subcommands refuse to run as root; root calls them through `anarchyctl`, which runs them as `anarchy-core` in a transient unit with the core unit's sandbox and credentials (3.13), so no root-owned files appear in its state.
 
 **Field rules** (3.7, stricter):
-- `email`: exactly a bare address: `net/mail` result with empty name, raw input equal to the parsed address, no quotes, spaces, `;`, `:`, `\`, `<`, `>`.
+- `email`: exactly a bare address: `net/mail` result with empty name, raw input equal to the parsed address, no quotes, spaces, `;`, `:`, `\`, `<`, `>`; an ASCII domain (an IDN domain is refused: it is the same mailbox as its `xn--` form, and two spellings would give two never-mail and limit keys).
 - `name`, `note`: reject Unicode categories `Cc` and `Cf` (incl. BiDi overrides `U+202A`–`U+202E`, `U+2066`–`U+2069`) besides CR/LF.
 - iCalendar: text values escaped per RFC 5545; parameter values (e.g. `ATTENDEE;CN=`) encoded per RFC 6868 and quoted, `"` never raw.
 - The video URL and the guest's note each go into an own property (`X-ANARCHY-VIDEO-URL`, `X-ANARCHY-NOTE`), never only into the description; what `anarchy rebuild` accepts is in 3.21.

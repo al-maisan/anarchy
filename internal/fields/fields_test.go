@@ -46,6 +46,9 @@ func TestAddress(t *testing.T) {
 		"anna":                              false,
 		"a@b@example.org":                   false,
 		"anna@example.org,b@example.org":    false,
+		"victim@m\u00fcller.de":             false,
+		"victim@xn--mller-kva.de":           true,
+		"m\u00fcller@example.org":           true,
 		strings.Repeat("a", 250) + "@x.org": false,
 	} {
 		if err := Address(in); (err == nil) != ok {

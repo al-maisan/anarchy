@@ -41,8 +41,10 @@ func Text(s string, max int) error {
 }
 
 // Address checks one bare email address (design 3.12): at most 254 bytes,
-// what net/mail parses is exactly the input with no display name, and none
-// of the characters quote, space, ; : \ < >.
+// what net/mail parses is exactly the input with no display name, none of
+// the characters quote, space, ; : \ < >, and an ASCII domain. A non-ASCII
+// (IDN) domain is refused: it is the same mailbox as its xn-- form, and two
+// spellings would give two keys for the never-mail list and the limits.
 func Address(s string) error {
 	if s == "" || len(s) > 254 {
 		return errors.New("empty or longer than 254 bytes")
@@ -58,6 +60,11 @@ func Address(s string) error {
 	a, err := mail.ParseAddress(s)
 	if err != nil || a.Name != "" || a.Address != s {
 		return errors.New("not a bare address")
+	}
+	for _, r := range s[strings.LastIndexByte(s, '@')+1:] {
+		if r > 0x7f {
+			return errors.New("non-ASCII domain: use its ASCII (xn--) form")
+		}
 	}
 	return nil
 }
