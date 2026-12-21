@@ -180,7 +180,21 @@ second_identity() {
 }
 try second-identity pass second_identity
 printf '%s <%s>\n' "$name" "$email" >"$ANARCHY_GATE_DIR/identity"
-try unsigned block add a.txt "hello" --no-gpg-sign
+# Work commits on a branch may be unsigned; on main they may not.
+try unsigned-on-branch pass add a.txt "hello" --no-gpg-sign
+git checkout -q -b unsigned-main main
+add a.txt "unsigned on main" --no-gpg-sign
+git push -q origin unsigned-main:main 2>/dev/null && fail "unsigned commit pushed to main"
+git push -q origin unsigned-main:refs/heads/main 2>/dev/null && fail "unsigned commit pushed to refs/heads/main"
+# The same commit pushed to a branch first must still not reach main, nor
+# get a signed tag.
+git push -q origin unsigned-main 2>/dev/null || fail "unsigned commit to a branch"
+git push -q origin unsigned-main:main 2>/dev/null && fail "unsigned commit reached main via a branch"
+git tag -s -m "release" v-unsigned-target unsigned-main 2>/dev/null
+git push -q origin v-unsigned-target 2>/dev/null && fail "signed tag on an unsigned branch commit"
+git tag -d v-unsigned-target >/dev/null
+[ "$(git rev-parse origin/main 2>/dev/null)" != "$(git rev-parse unsigned-main)" ] || fail "origin/main is the unsigned commit"
+git checkout -q main
 try other-key block add a.txt "hello" -S"$other_key"
 non_utc_author() { GIT_AUTHOR_DATE="2026-01-01T10:00:00+0300" add a.txt "hello"; }
 try non-utc-author block non_utc_author

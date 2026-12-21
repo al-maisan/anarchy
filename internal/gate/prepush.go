@@ -91,12 +91,25 @@ func (p *PrePush) Run(refs io.Reader) ([]string, error) {
 			p.bad("%s: only commits may be pushed to it", rref)
 			continue
 		}
-		list, err := git("rev-list", lsha, "--not", "--remotes="+p.Remote, "--")
+		// Work commits on branches may be unsigned; what lands on main (the
+		// maintainer's signed squash commit) and tags must be signed. For
+		// those, every commit not yet on the remote's main is checked: a
+		// commit pushed to a branch first must not reach main unchecked. A
+		// missing tracking ref means everything is checked (fail closed).
+		signed := rref == "refs/heads/main" || strings.HasPrefix(rref, "refs/tags/")
+		args := []string{"rev-list", lsha, "--not", "--remotes=" + p.Remote, "--"}
+		if signed {
+			args = []string{"rev-list", lsha, "--"}
+			if m, err := git("rev-parse", "-q", "--verify", "refs/remotes/"+p.Remote+"/main^{commit}"); err == nil {
+				args = []string{"rev-list", lsha, "^" + strings.TrimSpace(m), "--"}
+			}
+		}
+		list, err := git(args...)
 		if err != nil {
 			return nil, err
 		}
 		for _, c := range strings.Fields(list) {
-			if err := p.checkCommit(c); err != nil {
+			if err := p.checkCommit(c, signed); err != nil {
 				return nil, err
 			}
 		}
@@ -179,7 +192,9 @@ func (p *PrePush) checkSignature(what, armored, kind, id string) {
 	}
 }
 
-func (p *PrePush) checkCommit(id string) error {
+// checkCommit checks one commit. A signature is required when mustSign;
+// a signature that is there is always checked in full.
+func (p *PrePush) checkCommit(id string, mustSign bool) error {
 	short := id[:7]
 	raw, err := git("cat-file", "commit", id)
 	if err != nil {
@@ -193,7 +208,9 @@ func (p *PrePush) checkCommit(id string) error {
 	what := "commit " + short
 	p.checkPerson(what+" author", c.Author)
 	p.checkPerson(what+" committer", c.Committer)
-	p.checkSignature(what, c.Signature, "commit", id)
+	if mustSign || c.Signature != "" {
+		p.checkSignature(what, c.Signature, "commit", id)
+	}
 	p.scan(what+" message", c.Message)
 
 	parent := id + "^1"

@@ -23,7 +23,8 @@ installation in a report; use `example.org` and synthetic data.
 
 ## Signing key
 
-Commits, release tags and release checksums are signed with the maintainer's
+Commits on `main` (one squash commit per change), release tags and release
+checksums are signed with the maintainer's
 OpenPGP key `753B 6ECF 2B45 8FF3 D19D  568C 1E0A 2883 97AE 739E`, published
 on the GitHub account that owns this repository (its `.gpg` key list). A
 change of key is announced in this file, in a commit signed with the old key.

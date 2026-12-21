@@ -744,7 +744,7 @@ Rescheduling: Tokens: wrong purpose, old generations, cancel token on the resche
 - **PR, issue, release texts:** `CONTRIBUTING` and the templates forbid host names, addresses, logs or config of a real installation; deployment problems are tracked privately. A small wrapper (`scripts/gh-checked.sh`) runs the word check on text before `gh pr create` / `gh issue create` (also `edit` and `comment`).
 - **CI (public repo):** GitHub-hosted runners only; no `pull_request_target`; no secrets for jobs that run PR code; `permissions: contents: read`; actions pinned by commit hash; approval required for outside contributors' workflows; no deploy jobs or environments; dummy credentials only, never print the environment. Jobs: `go vet`, tests, `shellcheck`, reproducible build (twice, compare), vendored JS hashes, Go module licence allow-list (MIT, BSD-2/3-Clause, ISC, Apache-2.0, MPL-2.0; anything else or unknown fails), secret scan, and a scheduled job that fails if private vulnerability reporting is off.
 - **Build:** Go 1.27: `go.mod` with `go 1.27` and a `toolchain go1.27.x` line pinned to the latest patch release (e.g. go1.27.5), raised with each Go security release; `go.sum`, `CGO_ENABLED=0`, `-trimpath`, fixed `-ldflags`, version and commit embedded; release tags signed; release checksums.
-- **Merges:** merged locally and pushed as signed commits (GitHub web merges carry GitHub's signature and committer instead).
+- **Merges:** one squash commit per PR, signed by the maintainer's key (one YubiKey touch), then pushed to `main` as a fast-forward; work commits on PR branches may be unsigned. A ruleset on `main` requires signed commits and the CI checks and forbids force pushes; the pre-push gate requires a signature for `main` and tags. No GitHub web merges (they carry GitHub's signature and committer instead).
 - **Security fixes:** prepared in a GitHub private advisory fork, deployed to known installations, then published. `SECURITY.md`: private vulnerability reporting; fallback without an address ("open an issue that only says 'please contact me about a security matter'"); fixes for the latest release only; one maintainer, best effort, first answer usually within 7 days; coordinated disclosure, 90 days by default; where the current signing key is published and how a key change is announced.
 
 ## 8. Threat model
@@ -775,7 +775,7 @@ Assets: the tenants' calendar data, the operator's own Radicale data, the mail r
 1. Licence `AGPL-3.0-or-later` (SPDX `AGPL-3.0-or-later` in every source file).
 2. Name `anarchy`, repo and module path `github.com/al-maisan/anarchy` (personal account).
 3. Public from the first commit.
-4. Commits and release tags are signed.
+4. Commits on `main` (one squash commit per PR) and release tags are signed by the maintainer; work commits on PR branches may be unsigned.
 5. Security contact: GitHub private vulnerability reporting.
 6. One video room per booking.
 7. `examples/` under MIT (stated in `examples/LICENSE` and the README).

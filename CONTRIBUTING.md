@@ -21,7 +21,8 @@ synthetic data. Deployment problems are handled privately.
 when a new commit, file name, branch or tag holds a private word, the
 maintainer's name or address, or the GitHub account outside the module
 path; when author, committer or tagger is not an expected identity; when a
-date is not UTC; or when a commit or tag is not signed by the expected key.
+date is not UTC; or when a commit pushed to `main`, or a tag, is not signed
+by the expected key (work commits on other branches may be unsigned).
 Every line of a pushed commit or tag must have an exact known form
 (headers, signature armor, a plain OpenPGP signature packet), so no part
 of an object carries unchecked text; only commits and annotated tags may
@@ -56,5 +57,5 @@ request can be merged for now**. Issues are welcome.
   `go.sum`, images, test data and vendored files. `make spdx` checks this.
 - Go standard library first; a new dependency needs a written reason, a
   licence check and `govulncheck`.
-- Tests for all new behaviour. Before a PR: `make lint test test-scripts spdx licences`.
-- Commits are signed.
+- Tests for all new behaviour. Before every push: `make ci` (what CI runs).
+- Commits on `main` and release tags are signed (one squash commit per PR).
