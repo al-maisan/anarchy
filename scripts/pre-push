@@ -78,7 +78,14 @@ bad_headers() {
 	LC_ALL=C awk -v kind="$2" '
 		function hashlen(h) { return length(h) == 40 || length(h) == 64 }
 		/^$/ { exit }
-		/^ / { if (!insig) print "continuation line"; next }
+		# Inside a signature block: one blank line, base64 lines, the END
+		# line; nothing after END (gpg would ignore it, so it is unsigned).
+		/^ / {
+			if (!insig) print "continuation line"
+			else if ($0 ~ /^ -----END (PGP|SSH) SIGNATURE-----$/) insig = 0
+			else if ($0 !~ /^ [A-Za-z0-9+\/=]*$/) print "signature line"
+			next
+		}
 		{ insig = 0 }
 		kind == "commit" && /^(tree|parent) [0-9a-f]+$/ && hashlen($2) { next }
 		kind == "commit" && /^(author|committer) [^<>]+ <[^<>]+> [0-9]+ [+-][0-9][0-9][0-9][0-9]$/ { next }
@@ -88,6 +95,20 @@ bad_headers() {
 		kind == "tag" && /^tag [^[:space:]]+$/ { next }
 		kind == "tag" && /^tagger [^<>]+ <[^<>]+> [0-9]+ [+-][0-9][0-9][0-9][0-9]$/ { next }
 		{ print $1 }
+	' <<<"$1"
+}
+
+# tag_sig_bad <tag object>: 0 when the signature block at the end is not
+# exactly: BEGIN line, blank line, base64 lines, END line as the last line.
+tag_sig_bad() {
+	LC_ALL=C awk '
+		{ l[NR] = $0 }
+		/^-----BEGIN (PGP|SSH) SIGNATURE-----$/ { last = NR }
+		END {
+			if (!last || l[last + 1] != "" || l[NR] !~ /^-----END (PGP|SSH) SIGNATURE-----$/) exit 0
+			for (i = last + 2; i < NR; i++) if (l[i] !~ /^[A-Za-z0-9+\/=]*$/) exit 0
+			exit 1
+		}
 	' <<<"$1"
 }
 
@@ -150,6 +171,7 @@ check_tag() {
 		extra=$(bad_headers "$obj" tag)
 		[ -z "$extra" ] || bad "$ref: tag header not allowed or malformed: $(tr '\n' ' ' <<<"$extra")"
 		sig_has_armor_headers "$obj" && bad "$ref: tag signature has armor header lines (e.g. Comment:); not allowed"
+		tag_sig_bad "$obj" && bad "$ref: tag signature block is not exactly BEGIN, blank, base64, END (nothing after END)"
 		sed -n 's/^tag //p' <<<"$obj" | gate_scan "$ref name in the tag object" || bad "$ref: the tag object's name holds private words"
 		tagger=$(sed -n 's/^tagger \(.*>\) [0-9]\{1,\} \([+-][0-9]\{4\}\)$/\1|\2/p' <<<"$obj")
 		gate_identity_ok "${tagger%|*}" || bad "$ref: tagger is not an allowed identity"

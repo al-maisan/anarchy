@@ -292,6 +292,29 @@ for h in "encoding secretword" "encoding ISO-8859-1" " stray continuation" "pare
 	git push -q origin "header-$k" 2>/dev/null && fail "commit with header '$h'"
 done
 
+# Text after the END line of a signature is ignored by gpg (still a good
+# signature), so it is unsigned: refused, also when clean.
+git checkout -q -b after-end-base main
+add a.txt "after end"
+base=$(git rev-parse HEAD)
+git checkout -q main
+k=0
+for extra in "secretword" "hello"; do
+	k=$((k + 1))
+	c=$(git cat-file commit "$base" | awk -v x=" $extra" '{ print } /^ -----END PGP SIGNATURE-----$/ { print x }' |
+		git hash-object -t commit -w --literally --stdin)
+	[ "$(git log -1 --format=%G? "$c")" = G ] || fail "test setup: commit with text after END not validly signed"
+	git update-ref "refs/heads/after-end-$k" "$c"
+	git push -q origin "after-end-$k" 2>/dev/null && fail "commit with '$extra' after the signature END line"
+	t=$( {
+		git cat-file tag v1
+		printf '%s\n' "$extra"
+	} | git hash-object -t tag -w --literally --stdin)
+	git verify-tag "$t" 2>/dev/null || fail "test setup: tag with text after END not validly signed"
+	git update-ref "refs/tags/v-after-end-$k" "$t"
+	git push -q origin "v-after-end-$k" 2>/dev/null && fail "tag with '$extra' after the signature END line"
+done
+
 # A BEGIN line at the end of the message must not hide the real signature
 # block (with an armor header) from the check.
 printf 'comment hello\n' >>"$GNUPGHOME/gpg.conf"
