@@ -21,11 +21,12 @@ test-scripts:
 	scripts/pre-push_test.sh
 	scripts/gh-checked_test.sh
 
-# Short fuzz runs of the gate's parsers (FUZZTIME per target).
+# Short fuzz runs of the parsers (FUZZTIME per target).
 FUZZTIME ?= 10s
 fuzz:
-	for f in FuzzParseCommit FuzzParseTag FuzzParseArmor FuzzCheckSignaturePacket FuzzScan; do \
-		go test -run='^$$' -fuzz="^$$f$$" -fuzztime=$(FUZZTIME) ./internal/gate/ || exit 1; \
+	for t in gate:FuzzParseCommit gate:FuzzParseTag gate:FuzzParseArmor gate:FuzzCheckSignaturePacket \
+		gate:FuzzScan config:FuzzParseMain; do \
+		go test -run='^$$' -fuzz="^$${t#*:}$$" -fuzztime=$(FUZZTIME) ./internal/$${t%%:*}/ || exit 1; \
 	done
 
 lint:
