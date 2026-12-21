@@ -14,6 +14,18 @@ names, domains, addresses, names of people, logs or configuration of a real
 installation. Use `example.org`, documentation addresses (RFC 5737) and
 synthetic data. Deployment problems are handled privately.
 
+## Maintainer setup: the private-word gate
+
+`make hooks` installs a pre-push hook (`scripts/pre-push`) that refuses a
+push when a new commit, file name, branch or tag name holds a private word,
+the maintainer's name or address, or the GitHub account outside the module
+path; when author or committer is not an expected identity; when a date is
+not UTC; or when a commit is not signed by the expected key. The word list,
+identities and key fingerprint live outside the repo, in
+`~/.config/anarchy/` (mode 600); see `scripts/gate-lib.sh`. Commit with
+`TZ=UTC`. Create PRs and issues through `scripts/gh-checked.sh pr create …`,
+which runs the same check on the text first.
+
 ## Contributor licence agreement
 
 Outside contributions are accepted under a contributor licence agreement

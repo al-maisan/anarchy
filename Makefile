@@ -5,7 +5,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/al-maisan/anarchy/internal/buildinfo.version=$(VERSION)
 
-.PHONY: build test test-scripts lint vuln spdx licences repro secrets go-version clean
+.PHONY: build test test-scripts lint vuln spdx licences repro secrets go-version hooks clean
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/anarchy ./cmd/anarchy
@@ -18,12 +18,14 @@ test-scripts:
 	scripts/check-spdx_test.sh
 	scripts/check-licences_test.sh
 	scripts/go-version-check_test.sh
+	scripts/pre-push_test.sh
+	scripts/gh-checked_test.sh
 
 lint:
 	test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)
 	go vet ./...
 	go tool staticcheck ./...
-	shellcheck $$(git ls-files '*.sh')
+	shellcheck -x $$(git ls-files '*.sh') scripts/pre-push
 
 vuln:
 	go tool govulncheck ./...
@@ -44,6 +46,10 @@ secrets:
 # Fails when a newer Go patch release of the pinned toolchain is out.
 go-version:
 	scripts/go-version-check.sh
+
+# Installs the private-word pre-push gate for this clone (maintainers).
+hooks:
+	scripts/setup-hooks.sh
 
 clean:
 	rm -rf bin dist
