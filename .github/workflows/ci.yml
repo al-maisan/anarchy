@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Rules (design 7): hosted runners only, no pull_request_target, read-only
+# token, actions pinned by commit hash, no secrets, no deploy jobs, never
+# print the environment.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # Daily, so a new advisory against the pinned toolchain or a switched-off
+  # private vulnerability reporting fails CI without a push.
+  schedule:
+    - cron: "17 4 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - run: make lint
+      - run: make test
+      - run: make test-scripts
+      - run: make spdx
+      - run: make licences
+      - run: make vuln
+      - run: make build && bin/anarchy version
+      - run: make repro VERSION=v0.0.0-ci
+
+  secrets:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: make secrets
+
+  vulnerability-reporting:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/check-pvr.sh "$REPO"
+        env:
+          REPO: ${{ github.repository }}

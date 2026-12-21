@@ -27,5 +27,5 @@ request can be merged for now**. Issues are welcome.
   `MIT`). `make spdx` checks this.
 - Go standard library first; a new dependency needs a written reason, a
   licence check and `govulncheck`.
-- Tests for all new behaviour: `make test`.
+- Tests for all new behaviour. Before a PR: `make lint test test-scripts spdx licences`.
 - Commits are signed.
