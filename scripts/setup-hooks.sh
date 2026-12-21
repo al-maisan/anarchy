@@ -11,6 +11,7 @@
 # (dir 700, files 600):
 #   identity     from git's user.name and user.email
 #   signing-key  the full fingerprint of git's user.signingkey
+#   module       the module path from go.mod (run setup on the main branch)
 #   private-words  a commented template; the gate refuses until it holds a pattern
 # Existing config files are never changed.
 set -euo pipefail
@@ -82,6 +83,14 @@ else
 	fpr=$(gpg --batch --with-colons --fingerprint -- "$key" 2>/dev/null | awk -F: '$1 == "fpr" { print $10; exit }')
 	[[ $fpr =~ ^[0-9A-F]{40}$ ]] || die "cannot find the fingerprint of the signing key"
 	new_file signing-key "$fpr"
+fi
+
+mod=$(sed -n 's/^module[[:space:]]\{1,\}\([^[:space:]]\{1,\}\)[[:space:]]*$/\1/p' "$root/go.mod" 2>/dev/null | head -n 1)
+if [ -e "$dir/module" ]; then
+	new_file module ""
+else
+	[[ $mod =~ ^github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || die "no github.com module path in go.mod"
+	new_file module "$mod"
 fi
 
 new_file private-words "# Private words: extended regexes, one per line, matched without case.

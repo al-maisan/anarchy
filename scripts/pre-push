@@ -28,6 +28,10 @@ done
 remote=$1
 remotes=$(git remote)
 grep -qxF -- "$remote" <<<"$remotes" || gate_die "push to a named remote (not '$remote'); refusing"
+# The tracking refs show what the remote holds only if the push goes where
+# the fetch comes from (no other pushurl, pushInsteadOf or url list).
+[ "$2" = "$(git remote get-url "$remote")" ] && [ "$(git remote get-url --push --all "$remote")" = "$2" ] ||
+	gate_die "remote '$remote' pushes to another URL than it fetches from; refusing"
 
 fail=0
 zero=0000000000000000000000000000000000000000
@@ -110,8 +114,14 @@ check_tag() {
 		awk -v k="$GATE_KEY" '$2 == "VALIDSIG" && (toupper($3) == k || toupper($NF) == k) { f = 1 } END { exit !f }' <<<"$status" ||
 			bad "$ref: tag not signed by the configured key"
 		# The message: after the header's blank line, without the signature
-		# block (its base64 could match a short word by chance).
-		sed -e '1,/^$/d' -e '/^-----BEGIN PGP SIGNATURE-----$/,$d' <<<"$obj" | gate_scan "$ref message" || bad "$ref: tag message adds private words"
+		# block (its base64 could match a short word by chance). git signs
+		# up to the LAST signature header, so only that one ends the text: a
+		# fake header inside the message hides nothing.
+		sed '1,/^$/d' <<<"$obj" | awk '
+			{ l[NR] = $0 }
+			/^-----BEGIN (PGP|SSH) SIGNATURE-----$/ { last = NR }
+			END { n = last ? last - 1 : NR; for (i = 1; i <= n; i++) print l[i] }
+		' | gate_scan "$ref message" || bad "$ref: tag message adds private words"
 		sha=$(sed -n 's/^object \([0-9a-f]\{40,64\}\)$/\1/p' <<<"$obj" | head -n 1)
 		[ -n "$sha" ] || { bad "$ref: broken tag object"; return; }
 	done

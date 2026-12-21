@@ -22,8 +22,9 @@ or address, or the GitHub account outside the module path; when author or
 committer is not an expected identity; when a date is not UTC; when a
 commit is not signed by the expected key; or when a tag is not annotated
 and signed by that key. It checks against the tracking refs of the remote
-being pushed to, so push to a named remote. The word list, identities and
-key fingerprint live outside the repo, in `~/.config/anarchy/` (mode 600);
+being pushed to, so push to a named remote whose push and fetch URL are
+the same. The word list, identities, key fingerprint and module path live
+outside the repo, in `~/.config/anarchy/` (mode 600);
 see `scripts/gate-lib.sh`. The gate itself is a copy in
 `~/.config/anarchy/hook/`, so the checked-out branch cannot change or drop
 it: run `make hooks` again after it changed (the hook says when the work

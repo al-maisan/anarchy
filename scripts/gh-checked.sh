@@ -32,7 +32,7 @@ for ((i = 2; i < ${#args[@]}; i++)); do
 	a=${args[i]}
 	file=""
 	case "$a" in
-	--editor | --web | --recover | --recover=*) gate_die "$a is not allowed: its text would skip the check" ;;
+	--editor | --editor=* | --web | --web=* | --recover | --recover=*) gate_die "$a is not allowed: its text would skip the check" ;;
 	--body-file | -F)
 		((i + 1 < ${#args[@]})) || gate_die "$a needs a file"
 		i=$((i + 1))

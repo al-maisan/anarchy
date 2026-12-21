@@ -10,6 +10,8 @@
 #   identity       "Name <email>" per line; line 1 is the maintainer, more
 #                  lines are other identities allowed to author or commit
 #   signing-key    the fingerprint (40 hex digits) commits must be signed with
+#   module         the Go module path (github.com/<account>/<repo>); kept here,
+#                  not read from go.mod, so a branch cannot change it
 # Each file must be a regular file of mode 600; the gate refuses otherwise.
 #
 # Besides the list, the maintainer's name parts and email and the GitHub
@@ -37,10 +39,11 @@ gate_file() {
 # gate_load: reads and checks the config; sets GATE_TMP, GATE_MODULE,
 # GATE_NAME, GATE_KEY and GATE_IDENTITIES (one per line).
 gate_load() {
-	local words identity key root mod line part
+	local words identity key modfile mod line part
 	words=$(gate_file private-words) || exit 1
 	identity=$(gate_file identity) || exit 1
 	key=$(gate_file signing-key) || exit 1
+	modfile=$(gate_file module) || exit 1
 
 	GATE_TMP=$(mktemp -d)
 	# shellcheck disable=SC2064 # expand now: the path is fixed
@@ -67,9 +70,8 @@ gate_load() {
 	GATE_KEY=$(tr -d ' \n' <"$key" | tr '[:lower:]' '[:upper:]')
 	[[ $GATE_KEY =~ ^[0-9A-F]{40}$ ]] || gate_die "$key is not a 40-digit fingerprint; refusing"
 
-	root=$(git rev-parse --show-toplevel) || gate_die "not in a git work tree"
-	mod=$(sed -n 's/^module[[:space:]]\{1,\}\([^[:space:]]\{1,\}\)[[:space:]]*$/\1/p' "$root/go.mod" 2>/dev/null | head -n 1)
-	[[ $mod =~ ^github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || gate_die "no github.com module path in go.mod; refusing"
+	mod=$(tr -d ' \n' <"$modfile")
+	[[ $mod =~ ^github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || gate_die "$modfile is not a github.com module path; refusing"
 	GATE_MODULE=$mod
 
 	# Fixed strings: account, name parts, email.

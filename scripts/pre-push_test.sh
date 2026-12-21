@@ -64,7 +64,8 @@ done
 [ "$(find .git/hooks -name "pre-push.replaced-*" | wc -l)" = 1 ] || fail "setup: old hook kept exactly once"
 [ "$(cat "$ANARCHY_GATE_DIR/identity")" = "$name <$email>" ] || fail "setup: identity"
 [ "$(cat "$ANARCHY_GATE_DIR/signing-key")" = "$key" ] || fail "setup: signing-key"
-for f in identity signing-key private-words; do
+[ "$(cat "$ANARCHY_GATE_DIR/module")" = "github.com/example-acct/proj" ] || fail "setup: module"
+for f in identity signing-key module private-words; do
 	[ "$(stat -c %a "$ANARCHY_GATE_DIR/$f")" = 600 ] || fail "setup: mode of $f"
 done
 [ "$(stat -c %a "$ANARCHY_GATE_DIR")" = 700 ] || fail "setup: mode of the config dir"
@@ -128,6 +129,17 @@ try non-ascii-word block add a.txt "der SCHLÜSSEL"
 try non-ascii-file-name block add "docs/schlüssel.txt" "hello"
 empty_file() { mkdir -p docs && : >"docs/schlüssel" && git add -A && git commit -q -m change; }
 try non-ascii-empty-file-name block empty_file
+other_module() {
+	printf 'module github.com/someone/else\n' >go.mod
+	add a.txt "see example-acct"
+}
+try module-path-changed-in-branch block other_module
+dirty_module() {
+	add a.txt "see example-acct"
+	printf 'module github.com/someone/else\n' >go.mod
+}
+try module-path-changed-in-work-tree block dirty_module
+git checkout -q -- go.mod 2>/dev/null || true
 no_gate_in_branch() { git rm -q -r scripts && git commit -q -m change && add a.txt "secretword"; }
 try branch-without-the-gate block no_gate_in_branch
 
@@ -175,6 +187,17 @@ git push -q --no-verify other via-other 2>/dev/null || fail "setup of the other 
 git push -q origin via-other 2>/dev/null && fail "commit known only to another remote"
 git checkout -q main
 git push -q "$tmp/remote.git" main 2>/dev/null && fail "push to a bare URL"
+git checkout -q -b push-url main
+add a.txt "hello"
+git config remote.origin.pushurl "$tmp/other.git"
+git push -q origin push-url 2>/dev/null && fail "remote with another pushurl"
+git config --unset remote.origin.pushurl
+git config --add remote.origin.pushurl "$tmp/remote.git"
+git config --add remote.origin.pushurl "$tmp/other.git"
+git push -q origin push-url 2>/dev/null && fail "remote with two pushurls"
+git config --unset-all remote.origin.pushurl
+git push -q origin push-url 2>/dev/null || fail "push-url: plain remote again"
+git checkout -q main
 
 # Branch name; force push of a rewritten branch; deletion.
 git checkout -q -b feature-secretword main
@@ -205,6 +228,9 @@ git tag -s -u "$other_key" -m "release" v-foreign 2>/dev/null
 git push -q origin v-foreign 2>/dev/null && fail "tag signed by another key"
 git tag -s -m "release" v-blob "$(git hash-object -w go.mod)" 2>/dev/null
 git push -q origin v-blob 2>/dev/null && fail "tag of a blob"
+printf 'release\n\n-----BEGIN PGP SIGNATURE-----\nsecretword\n' >"$tmp/fake-sig"
+git tag -s -F "$tmp/fake-sig" v-fake-sig 2>/dev/null
+git push -q origin v-fake-sig 2>/dev/null && fail "word after a fake signature header in a tag message"
 git tag -s -m "inner secretword" inner 2>/dev/null
 git tag -s -m "outer" v-nested inner 2>/dev/null
 git push -q origin v-nested 2>/dev/null && fail "word in the inner tag of a nested tag"
@@ -234,18 +260,16 @@ config_case() { # config_case <name> <file> <action>
 	rm -rf "$ANARCHY_GATE_DIR"
 	mv "$tmp/gate.bak" "$ANARCHY_GATE_DIR"
 }
-for f in private-words identity signing-key; do
+for f in private-words identity signing-key module; do
 	config_case "missing $f" "$f" "rm \"\$ANARCHY_GATE_DIR/$f\""
 	config_case "mode 644 $f" "$f" "chmod 644 \"\$ANARCHY_GATE_DIR/$f\""
 	config_case "symlink $f" "$f" "mv \"\$ANARCHY_GATE_DIR/$f\" \"$tmp/$f.real\" && ln -s \"$tmp/$f.real\" \"\$ANARCHY_GATE_DIR/$f\""
 done
 config_case "bad identity" identity "printf 'no email here\n' >\"\$ANARCHY_GATE_DIR/identity\""
 config_case "short key" signing-key "printf 'ABCD\n' >\"\$ANARCHY_GATE_DIR/signing-key\""
+config_case "bad module" module "printf 'example.org/x\n' >\"\$ANARCHY_GATE_DIR/module\""
 config_case "bad pattern" private-words "printf 'a[\n' >\"\$ANARCHY_GATE_DIR/private-words\""
 config_case "missing dir" "" "rm -rf \"\$ANARCHY_GATE_DIR\""
-mv go.mod go.mod.off
-git push -q origin cfg 2>/dev/null && fail "no go.mod"
-mv go.mod.off go.mod
 git push -q origin cfg 2>/dev/null || fail "config restored"
 
 [ "$failures" -eq 0 ] || exit 1

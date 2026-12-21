@@ -14,9 +14,9 @@ mkdir -m 700 "$ANARCHY_GATE_DIR"
 	printf 'secret[- ]?word\n' >"$ANARCHY_GATE_DIR/private-words"
 	printf 'Quill Zephyrson <qz@example.org>\n' >"$ANARCHY_GATE_DIR/identity"
 	printf '%s\n' 0123456789ABCDEF0123456789ABCDEF01234567 >"$ANARCHY_GATE_DIR/signing-key"
+	printf 'github.com/example-acct/proj\n' >"$ANARCHY_GATE_DIR/module"
 )
 git init -q "$tmp/repo"
-printf 'module github.com/example-acct/proj\n' >"$tmp/repo/go.mod"
 cd "$tmp/repo"
 
 # The fake gh records its arguments and the body file it was given.
@@ -81,6 +81,9 @@ run attached-tb-clean sent -- issue create -tx -bclean
 run editor refused -- pr create --title "x" --body "y" --editor
 run editor-short refused -- issue comment 5 -e
 run web refused -- pr create --title "x" --body "y" --web
+run web-eq-true refused -- pr create --title "x" --body "y" --web=true
+run web-eq-1 refused -- pr create --title "x" --body "y" --web=1
+run editor-eq-true refused -- pr create --title "x" --body "y" --editor=true
 run web-short refused -- pr create --title "x" --body "y" -w
 run grouped-editor refused -- pr create --title "x" --body "y" -de
 run recover refused -- pr create --title "x" --body "y" --recover f.json
