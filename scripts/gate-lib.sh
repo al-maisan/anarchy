@@ -87,7 +87,7 @@ gate_load() {
 # gate_scan <label>: scans stdin; prints each hit as "<label>: <line>" (cut
 # to 160 characters) to stderr. Returns 1 when something was found. NUL bytes
 # are dropped first (so UTF-16 text in the ASCII range still matches) and
-# every input counts as text (grep -a: invalid UTF-8 or binary data never
+# zero-width and format characters are dropped, every input counts as text (grep -a: invalid UTF-8 or binary data never
 # turn a hit into a "binary file matches" note). The exceptions are removed
 # as exact bytes; the patterns run with grep -E -i, like the list was written
 # for. A grep error refuses.
@@ -113,14 +113,20 @@ gate_scan() {
 			}
 			return out rest
 		}
-		{ print rmcopyright(rmall($0, mod)) }
+		# Zero-width and format characters (U+00AD, U+200B-U+200F,
+		# U+202A-U+202E, U+2060-U+2064, U+FEFF) must not split a word.
+		{
+			gsub(/\302\255|\342\200[\213-\217]|\342\200[\252-\256]|\342\201[\240-\244]|\357\273\277/, "")
+			print rmcopyright(rmall($0, mod))
+		}
 	' "$orig" >"$norm"
 	local rc mode
 	: >"$GATE_TMP/scan-hits"
 	for mode in -E -F; do
 		rc=0
 		if [ "$mode" = -E ]; then set -- "$GATE_TMP/regex"; else set -- "$GATE_TMP/fixed"; fi
-		grep -a -n -i "$mode" -f "$1" "$norm" >>"$GATE_TMP/scan-hits" || rc=$?
+		# A UTF-8 locale, so -i also folds non-ASCII letters.
+		LC_ALL=C.UTF-8 grep -a -n -i "$mode" -f "$1" "$norm" >>"$GATE_TMP/scan-hits" || rc=$?
 		[ "$rc" -le 1 ] || gate_die "grep failed while scanning; refusing"
 	done
 	nums=$(cut -d: -f1 "$GATE_TMP/scan-hits" | sort -n -u)

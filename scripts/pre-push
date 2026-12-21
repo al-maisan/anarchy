@@ -80,16 +80,22 @@ bad_headers() {
 		/^$/ { exit }
 		# Inside a signature block: one blank line, base64 lines, the END
 		# line; nothing after END (gpg would ignore it, so it is unsigned).
+		# After a padded data line only the checksum or END; after the
+		# checksum only END (gpg stops reading there).
 		/^ / {
 			if (!insig) print "continuation line"
 			else if ($0 ~ /^ -----END (PGP|SSH) SIGNATURE-----$/) insig = 0
-			else if ($0 !~ /^ [A-Za-z0-9+\/=]*$/) print "signature line"
+			else if (state == 2) print "signature line after the checksum"
+			else if ($0 ~ /^ =[A-Za-z0-9+\/][A-Za-z0-9+\/][A-Za-z0-9+\/][A-Za-z0-9+\/]$/) state = 2
+			else if (state == 1) print "signature line after padding"
+			else if ($0 ~ /^ [A-Za-z0-9+\/]*=*$/) { if ($0 ~ /=$/) state = 1 }
+			else print "signature line"
 			next
 		}
 		{ insig = 0 }
 		kind == "commit" && /^(tree|parent) [0-9a-f]+$/ && hashlen($2) { next }
 		kind == "commit" && /^(author|committer) [^<>]+ <[^<>]+> [0-9]+ [+-][0-9][0-9][0-9][0-9]$/ { next }
-		kind == "commit" && /^gpgsig(-sha256)? -----BEGIN (PGP|SSH) SIGNATURE-----$/ { insig = 1; next }
+		kind == "commit" && /^gpgsig(-sha256)? -----BEGIN (PGP|SSH) SIGNATURE-----$/ { insig = 1; state = 0; next }
 		kind == "tag" && /^object [0-9a-f]+$/ && hashlen($2) { next }
 		kind == "tag" && /^type (commit|tag|tree|blob)$/ { next }
 		kind == "tag" && /^tag [^[:space:]]+$/ { next }
@@ -106,10 +112,34 @@ tag_sig_bad() {
 		/^-----BEGIN (PGP|SSH) SIGNATURE-----$/ { last = NR }
 		END {
 			if (!last || l[last + 1] != "" || l[NR] !~ /^-----END (PGP|SSH) SIGNATURE-----$/) exit 0
-			for (i = last + 2; i < NR; i++) if (l[i] !~ /^[A-Za-z0-9+\/=]*$/) exit 0
+			state = 0
+			for (i = last + 2; i < NR; i++) {
+				if (state == 2) exit 0
+				if (l[i] ~ /^=[A-Za-z0-9+\/][A-Za-z0-9+\/][A-Za-z0-9+\/][A-Za-z0-9+\/]$/) state = 2
+				else if (state == 1 || l[i] !~ /^[A-Za-z0-9+\/]*=*$/) exit 0
+				else if (l[i] ~ /=$/) state = 1
+			}
 			exit 1
 		}
 	' <<<"$1"
+}
+
+# sig_packets_bad <armored signature>: 0 unless it is exactly one OpenPGP
+# signature packet whose subpackets are only creation time (2), expiry (3),
+# issuer key ID (16) and issuer fingerprint (33). Others carry text inside
+# the signed data, base64-encoded where no scan sees it: notations (20),
+# policy URL (26), signer's user ID (28), an embedded key block, ...
+sig_packets_bad() {
+	local out
+	out=$(LC_ALL=C gpg --batch --list-packets 2>/dev/null <<<"$1") || return 0
+	LC_ALL=C awk '
+		/^:/ { n++; if ($0 !~ /^:signature packet:/) bad = 1 }
+		/^[[:space:]]+(hashed )?subpkt [0-9]+ / {
+			t = $0; sub(/^[[:space:]]+(hashed )?subpkt /, "", t); sub(/ .*/, "", t)
+			if (t != 2 && t != 3 && t != 16 && t != 33) bad = 1
+		}
+		END { exit !(bad || n != 1) }
+	' <<<"$out"
 }
 
 # sig_has_armor_headers <text>: 0 when the last signature block has armor
@@ -133,6 +163,10 @@ check_commit() {
 	# Only the header holds the signature; a BEGIN line in the message must
 	# not be taken for it.
 	sig_has_armor_headers "$(sed '/^$/,$d' <<<"$raw")" && bad "commit $s: signature has armor header lines (e.g. Comment:); not allowed"
+	if grep -q '^gpgsig' <<<"$raw"; then
+		sig_packets_bad "$(sed -n '/^gpgsig/,/^ -----END/{s/^gpgsig //;s/^ //;p}' <<<"$raw")" &&
+			bad "commit $s: signature carries data besides time and issuer (notation, policy URL, user ID, ...); not allowed"
+	fi
 	for ident in "$(git log -1 --format='%an <%ae>' "$c")" "$(git log -1 --format='%cn <%ce>' "$c")"; do
 		gate_identity_ok "$ident" || bad "commit $s: author or committer is not an allowed identity"
 	done
@@ -171,7 +205,9 @@ check_tag() {
 		extra=$(bad_headers "$obj" tag)
 		[ -z "$extra" ] || bad "$ref: tag header not allowed or malformed: $(tr '\n' ' ' <<<"$extra")"
 		sig_has_armor_headers "$obj" && bad "$ref: tag signature has armor header lines (e.g. Comment:); not allowed"
-		tag_sig_bad "$obj" && bad "$ref: tag signature block is not exactly BEGIN, blank, base64, END (nothing after END)"
+		tag_sig_bad "$obj" && bad "$ref: tag signature block is not exactly BEGIN, blank, base64, checksum, END"
+		sig_packets_bad "$(awk '/^-----BEGIN (PGP|SSH) SIGNATURE-----$/ { b = NR } { l[NR] = $0 } END { for (i = b; b && i <= NR; i++) print l[i] }' <<<"$obj")" &&
+			bad "$ref: tag signature carries data besides time and issuer (notation, policy URL, user ID, ...); not allowed"
 		sed -n 's/^tag //p' <<<"$obj" | gate_scan "$ref name in the tag object" || bad "$ref: the tag object's name holds private words"
 		tagger=$(sed -n 's/^tagger \(.*>\) [0-9]\{1,\} \([+-][0-9]\{4\}\)$/\1|\2/p' <<<"$obj")
 		gate_identity_ok "${tagger%|*}" || bad "$ref: tagger is not an allowed identity"
@@ -198,7 +234,12 @@ check_tag() {
 while read -r lref lsha rref _rsha; do
 	[ "$lsha" = "$zero" ] && continue # deletion
 	printf '%s\n%s\n' "$lref" "$rref" | gate_scan "ref name" || bad "a branch or tag name holds private words"
-	case "$rref" in refs/tags/*) check_tag "$rref" "$lsha" ;; esac
+	# Only tags (checked above) and commits may be pushed: rev-list lists
+	# nothing for a tree or blob, so their content would go out unchecked.
+	case "$rref" in
+	refs/tags/*) check_tag "$rref" "$lsha" ;;
+	*) [ "$(git cat-file -t "$lsha")" = commit ] || bad "$rref: only commits may be pushed to it" ;;
+	esac
 	commits=$(git rev-list "$lsha" --not --remotes="$remote") || gate_die "cannot list the commits to push; refusing"
 	for c in $commits; do
 		check_commit "$c"

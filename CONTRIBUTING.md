@@ -32,6 +32,11 @@ tree's version differs). Commit with `TZ=UTC`. Create PRs, issues and
 comments through `scripts/gh-checked.sh pr create …`, which runs the same
 check on the text first (no editor, browser or prompts).
 
+Limits of the gate (known, accepted): `git push --no-verify` skips it;
+words split over two lines, look-alike letters from other scripts,
+decomposed accents (NFD), and words inside encoded or compressed data
+(base64, archives, images) are not found.
+
 ## Contributor licence agreement
 
 Outside contributions are accepted under a contributor licence agreement

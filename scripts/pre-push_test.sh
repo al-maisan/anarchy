@@ -15,7 +15,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -m 700 "$GNUPGHOME"
-export HOME="$tmp/home" GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1 TZ=UTC LC_ALL=C.UTF-8
+export HOME="$tmp/home" GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1 TZ=UTC LC_ALL=C
 export ANARCHY_GATE_DIR="$tmp/gate"
 unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE
 mkdir -p "$HOME"
@@ -143,6 +143,9 @@ git checkout -q -- go.mod 2>/dev/null || true
 no_gate_in_branch() { git rm -q -r scripts && git commit -q -m change && add a.txt "secretword"; }
 try branch-without-the-gate block no_gate_in_branch
 
+try zero-width-space block add a.txt "$(printf 'secret\342\200\213word')"
+try soft-hyphen block add a.txt "$(printf 'secret\302\255word')"
+try bom-inside block add a.txt "$(printf 'secret\357\273\277word')"
 wrong_author() { add a.txt "hello" --author "$name <wrong@example.org>"; }
 try wrong-author block wrong_author
 wrong_committer() { GIT_COMMITTER_EMAIL=wrong@example.org add a.txt "hello"; }
@@ -198,6 +201,16 @@ git push -q origin push-url 2>/dev/null && fail "remote with two pushurls"
 git config --unset-all remote.origin.pushurl
 git push -q origin push-url 2>/dev/null || fail "push-url: plain remote again"
 git checkout -q main
+
+# Only commits and tags: a blob, a tree or a tag object pushed to another
+# namespace would skip every check.
+blob=$(printf 'secretword\n' | git hash-object -w --stdin)
+git push -q origin "$blob:refs/misc/blob" 2>/dev/null && fail "blob pushed to refs/misc"
+git push -q origin "$(git rev-parse 'main^{tree}'):refs/misc/tree" 2>/dev/null && fail "tree pushed to refs/misc"
+git tag -s -m "about secretword" tag-for-misc main 2>/dev/null
+git push -q origin "$(git rev-parse tag-for-misc):refs/misc/tag" 2>/dev/null && fail "tag object pushed to refs/misc"
+git tag -d tag-for-misc >/dev/null
+git push -q origin "main:refs/misc/commit" 2>/dev/null || fail "commit pushed to refs/misc"
 
 # Branch name; force push of a rewritten branch; deletion.
 git checkout -q -b feature-secretword main
@@ -314,6 +327,36 @@ for extra in "secretword" "hello"; do
 	git update-ref "refs/tags/v-after-end-$k" "$t"
 	git push -q origin "v-after-end-$k" 2>/dev/null && fail "tag with '$extra' after the signature END line"
 done
+
+# gpg stops reading at the checksum line: text between it and END is
+# unsigned. Base64-looking words are refused there too.
+c=$(git cat-file commit "$base" | awk '/^ -----END PGP SIGNATURE-----$/ { print " secretwordAA" } { print }' |
+	git hash-object -t commit -w --literally --stdin)
+[ "$(git log -1 --format=%G? "$c")" = G ] || fail "test setup: commit with a line after the checksum not validly signed"
+git update-ref refs/heads/after-cksum "$c"
+git push -q origin after-cksum 2>/dev/null && fail "commit with a line after the signature checksum"
+t=$(git cat-file tag v1 | awk '/^-----END PGP SIGNATURE-----$/ { print "secretwordAA" } { print }' |
+	git hash-object -t tag -w --literally --stdin)
+git verify-tag "$t" 2>/dev/null || fail "test setup: tag with a line after the checksum not validly signed"
+git update-ref refs/tags/v-after-cksum "$t"
+git push -q origin v-after-cksum 2>/dev/null && fail "tag with a line after the signature checksum"
+
+# Signature subpackets with text (notation, policy URL, signer's user ID)
+# are inside the signed data: refused, also when clean.
+k=0
+for opt in "sig-notation test@example.org=secretword" "sig-notation test@example.org=hello" \
+	"sig-policy-url https://example.org/p" "sender $email"; do
+	k=$((k + 1))
+	printf '%s\n' "$opt" >>"$GNUPGHOME/gpg.conf"
+	git checkout -q -b "subpkt-$k" main
+	add a.txt "subpacket $k"
+	git tag -s -m "release" "v-subpkt-$k" main 2>/dev/null
+	sed -i '$d' "$GNUPGHOME/gpg.conf"
+	git push -q origin "subpkt-$k" 2>/dev/null && fail "commit signature with '$opt'"
+	git push -q origin "v-subpkt-$k" 2>/dev/null && fail "tag signature with '$opt'"
+	git checkout -q main
+done
+git push -q origin v1 2>/dev/null || fail "plain signed tag after the subpacket tests"
 
 # A BEGIN line at the end of the message must not hide the real signature
 # block (with an armor header) from the check.
