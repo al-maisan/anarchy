@@ -72,7 +72,7 @@ for f in identity signing-key module private-words; do
 done
 [ "$(stat -c %a "$ANARCHY_GATE_DIR")" = 700 ] || fail "setup: mode of the config dir"
 git push -q origin main 2>/dev/null && fail "setup: a word list without patterns must refuse"
-printf '# test list\n\nsecret[- ]?word\nschlüssel\n' >"$ANARCHY_GATE_DIR/private-words"
+printf '# test list\n\nsecret[- ]?word\nschlüssel\nњива\n' >"$ANARCHY_GATE_DIR/private-words"
 scripts/setup-hooks.sh >/dev/null
 grep -q 'secret' "$ANARCHY_GATE_DIR/private-words" || fail "setup: overwrote the word list"
 
@@ -127,6 +127,11 @@ bad_utf8() { printf '\377\376 secretword\n' >u.txt && git add -A && git commit -
 try invalid-utf8 block bad_utf8
 utf16() { printf 'secretword\n' | iconv -f UTF-8 -t UTF-16LE >w.txt && git add -A && git commit -q -m change; }
 try utf16 block utf16
+# Њ is 0A 04 in UTF-16LE: the 0x0A byte must not split the word.
+utf16_lf() { printf 'hello\nЊива\n' | iconv -f UTF-8 -t UTF-16LE >w.txt && git add -A && git commit -q -m change; }
+try utf16-letter-with-0a-byte block utf16_lf
+utf16_be() { printf 'Њива\n' | iconv -f UTF-8 -t UTF-16BE >w.txt && git add -A && git commit -q -m change; }
+try utf16be-cyrillic block utf16_be
 try non-ascii-word block add a.txt "der SCHLÜSSEL"
 try non-ascii-file-name block add "docs/schlüssel.txt" "hello"
 empty_file() { mkdir -p docs && : >"docs/schlüssel" && git add -A && git commit -q -m change; }

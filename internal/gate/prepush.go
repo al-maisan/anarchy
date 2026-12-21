@@ -217,8 +217,20 @@ func (p *PrePush) checkCommit(id string) error {
 		return err
 	}
 	p.scan(what+" file name", strings.ReplaceAll(names, "\x00", "\n"))
+	// One scan per file of its added lines joined again: in UTF-16 text a
+	// 0x0A byte can be half of a letter, so cutting the diff into lines
+	// alone could split a word.
+	var files []string
+	added := map[string][]string{}
 	for _, a := range AddedLines(diff) {
-		p.scan(what+" "+a.Where, a.Text)
+		f := a.Where[:strings.LastIndexByte(a.Where, ':')]
+		if _, ok := added[f]; !ok {
+			files = append(files, f)
+		}
+		added[f] = append(added[f], a.Text)
+	}
+	for _, f := range files {
+		p.scan(what+" "+f, strings.Join(added[f], "\n"))
 	}
 	return nil
 }
