@@ -16,15 +16,20 @@ synthetic data. Deployment problems are handled privately.
 
 ## Maintainer setup: the private-word gate
 
-`make hooks` installs a pre-push hook (`scripts/pre-push`) that refuses a
-push when a new commit, file name, branch or tag name holds a private word,
-the maintainer's name or address, or the GitHub account outside the module
-path; when author or committer is not an expected identity; when a date is
-not UTC; or when a commit is not signed by the expected key. The word list,
-identities and key fingerprint live outside the repo, in
-`~/.config/anarchy/` (mode 600); see `scripts/gate-lib.sh`. Commit with
-`TZ=UTC`. Create PRs and issues through `scripts/gh-checked.sh pr create …`,
-which runs the same check on the text first.
+`make hooks` installs a pre-push gate. It refuses a push when a new commit,
+file name, branch or tag name holds a private word, the maintainer's name
+or address, or the GitHub account outside the module path; when author or
+committer is not an expected identity; when a date is not UTC; when a
+commit is not signed by the expected key; or when a tag is not annotated
+and signed by that key. It checks against the tracking refs of the remote
+being pushed to, so push to a named remote. The word list, identities and
+key fingerprint live outside the repo, in `~/.config/anarchy/` (mode 600);
+see `scripts/gate-lib.sh`. The gate itself is a copy in
+`~/.config/anarchy/hook/`, so the checked-out branch cannot change or drop
+it: run `make hooks` again after it changed (the hook says when the work
+tree's version differs). Commit with `TZ=UTC`. Create PRs, issues and
+comments through `scripts/gh-checked.sh pr create …`, which runs the same
+check on the text first (no editor, browser or prompts).
 
 ## Contributor licence agreement
 

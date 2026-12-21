@@ -83,13 +83,16 @@ gate_load() {
 }
 
 # gate_scan <label>: scans stdin; prints each hit as "<label>: <line>" (cut
-# to 160 characters) to stderr. Returns 1 when something was found. The
-# exceptions are removed first; the patterns run with grep -E -i, like the
-# list was written for.
+# to 160 characters) to stderr. Returns 1 when something was found. NUL bytes
+# are dropped first (so UTF-16 text in the ASCII range still matches) and
+# every input counts as text (grep -a: invalid UTF-8 or binary data never
+# turn a hit into a "binary file matches" note). The exceptions are removed
+# as exact bytes; the patterns run with grep -E -i, like the list was written
+# for. A grep error refuses.
 gate_scan() {
 	local label=$1 orig="$GATE_TMP/scan-orig" norm="$GATE_TMP/scan-norm" nums line
-	cat >"$orig"
-	awk -v mod="$GATE_MODULE" -v name="$GATE_NAME" '
+	tr -d '\000' >"$orig"
+	LC_ALL=C awk -v mod="$GATE_MODULE" -v name="$GATE_NAME" '
 		function rmall(s, t,   i) {
 			while ((i = index(s, t)) > 0) s = substr(s, 1, i - 1) substr(s, i + length(t))
 			return s
@@ -110,10 +113,15 @@ gate_scan() {
 		}
 		{ print rmcopyright(rmall($0, mod)) }
 	' "$orig" >"$norm"
-	nums=$({
-		grep -n -i -E -f "$GATE_TMP/regex" "$norm" || true
-		grep -n -i -F -f "$GATE_TMP/fixed" "$norm" || true
-	} | cut -d: -f1 | sort -n -u)
+	local rc mode
+	: >"$GATE_TMP/scan-hits"
+	for mode in -E -F; do
+		rc=0
+		if [ "$mode" = -E ]; then set -- "$GATE_TMP/regex"; else set -- "$GATE_TMP/fixed"; fi
+		grep -a -n -i "$mode" -f "$1" "$norm" >>"$GATE_TMP/scan-hits" || rc=$?
+		[ "$rc" -le 1 ] || gate_die "grep failed while scanning; refusing"
+	done
+	nums=$(cut -d: -f1 "$GATE_TMP/scan-hits" | sort -n -u)
 	[ -z "$nums" ] && return 0
 	while IFS= read -r line; do
 		printf '%s: %s\n' "$label" "$(sed -n "${line}p" "$orig")" | cut -c1-160 >&2

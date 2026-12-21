@@ -15,7 +15,7 @@ cleanup() {
 }
 trap cleanup EXIT
 mkdir -m 700 "$GNUPGHOME"
-export HOME="$tmp/home" GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1 TZ=UTC
+export HOME="$tmp/home" GIT_CONFIG_GLOBAL="$tmp/gitconfig" GIT_CONFIG_NOSYSTEM=1 TZ=UTC LC_ALL=C.UTF-8
 export ANARCHY_GATE_DIR="$tmp/gate"
 unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_AUTHOR_DATE GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_COMMITTER_DATE
 mkdir -p "$HOME"
@@ -56,8 +56,12 @@ fail() {
 printf '#!/bin/sh\nexit 0\n' >.git/hooks/pre-push
 chmod +x .git/hooks/pre-push
 scripts/setup-hooks.sh >/dev/null
-[ "$(readlink -f .git/hooks/pre-push)" = "$work/scripts/pre-push" ] || fail "setup: hook not linked"
-ls .git/hooks/pre-push.replaced-* >/dev/null 2>&1 || fail "setup: old hook not kept"
+grep -qF "$ANARCHY_GATE_DIR/hook/pre-push" .git/hooks/pre-push || fail "setup: hook does not run the installed copy"
+[ -L .git/hooks/pre-push ] && fail "setup: hook is a symlink"
+for f in pre-push gate-lib.sh; do
+	cmp -s "scripts/$f" "$ANARCHY_GATE_DIR/hook/$f" || fail "setup: $f not copied"
+done
+[ "$(find .git/hooks -name "pre-push.replaced-*" | wc -l)" = 1 ] || fail "setup: old hook kept exactly once"
 [ "$(cat "$ANARCHY_GATE_DIR/identity")" = "$name <$email>" ] || fail "setup: identity"
 [ "$(cat "$ANARCHY_GATE_DIR/signing-key")" = "$key" ] || fail "setup: signing-key"
 for f in identity signing-key private-words; do
@@ -65,7 +69,7 @@ for f in identity signing-key private-words; do
 done
 [ "$(stat -c %a "$ANARCHY_GATE_DIR")" = 700 ] || fail "setup: mode of the config dir"
 git push -q origin main 2>/dev/null && fail "setup: a word list without patterns must refuse"
-printf '# test list\n\nsecret[- ]?word\n' >"$ANARCHY_GATE_DIR/private-words"
+printf '# test list\n\nsecret[- ]?word\nschlüssel\n' >"$ANARCHY_GATE_DIR/private-words"
 scripts/setup-hooks.sh >/dev/null
 grep -q 'secret' "$ANARCHY_GATE_DIR/private-words" || fail "setup: overwrote the word list"
 
@@ -112,6 +116,20 @@ try module-path-and-word block add a.go "github.com/example-acct/proj secretword
 try account block add a.txt "see github.com/example-acct/other"
 try account-in-message block add a.txt "hello" -m "for example-acct"
 try binary-file block add b.bin "$(printf 'x\001\002secretword')"
+try plus-plus-line block add a.txt "++ secretword"
+try minus-minus-line block add a.txt "-- secretword"
+nul_byte() { printf 'a\000secretword\n' >n.bin && git add -A && git commit -q -m change; }
+try nul-byte block nul_byte
+bad_utf8() { printf '\377\376 secretword\n' >u.txt && git add -A && git commit -q -m change; }
+try invalid-utf8 block bad_utf8
+utf16() { printf 'secretword\n' | iconv -f UTF-8 -t UTF-16LE >w.txt && git add -A && git commit -q -m change; }
+try utf16 block utf16
+try non-ascii-word block add a.txt "der SCHLÜSSEL"
+try non-ascii-file-name block add "docs/schlüssel.txt" "hello"
+empty_file() { mkdir -p docs && : >"docs/schlüssel" && git add -A && git commit -q -m change; }
+try non-ascii-empty-file-name block empty_file
+no_gate_in_branch() { git rm -q -r scripts && git commit -q -m change && add a.txt "secretword"; }
+try branch-without-the-gate block no_gate_in_branch
 
 wrong_author() { add a.txt "hello" --author "$name <wrong@example.org>"; }
 try wrong-author block wrong_author
@@ -147,6 +165,17 @@ merge_word() {
 }
 try merge-with-word block merge_word
 
+# Commits that another remote already has are still checked for this one;
+# a push to a bare URL is refused.
+git init -q --bare "$tmp/other.git"
+git remote add other "$tmp/other.git"
+git checkout -q -b via-other main
+add a.txt "secretword"
+git push -q --no-verify other via-other 2>/dev/null || fail "setup of the other remote"
+git push -q origin via-other 2>/dev/null && fail "commit known only to another remote"
+git checkout -q main
+git push -q "$tmp/remote.git" main 2>/dev/null && fail "push to a bare URL"
+
 # Branch name; force push of a rewritten branch; deletion.
 git checkout -q -b feature-secretword main
 add a.txt "hello"
@@ -161,13 +190,24 @@ git push -q -f origin rewrite 2>/dev/null && fail "force push of a rewritten com
 git push -q origin --delete rewrite 2>/dev/null || fail "branch deletion"
 git checkout -q main
 
-# Tags: name, message, lightweight.
+# Tags: signed and clean passes; anything else is refused.
 git tag -s -m "release" v1 2>/dev/null
 git push -q origin v1 2>/dev/null || fail "signed tag"
 git tag -s -m "about secretword" v2 2>/dev/null
 git push -q origin v2 2>/dev/null && fail "word in tag message"
-git tag v-secretword
+git tag -s -m "release" v-secretword 2>/dev/null
 git push -q origin v-secretword 2>/dev/null && fail "word in tag name"
+git tag v-light
+git push -q origin v-light 2>/dev/null && fail "lightweight tag"
+git tag -a -m "release" --no-sign v-unsigned 2>/dev/null
+git push -q origin v-unsigned 2>/dev/null && fail "unsigned tag"
+git tag -s -u "$other_key" -m "release" v-foreign 2>/dev/null
+git push -q origin v-foreign 2>/dev/null && fail "tag signed by another key"
+git tag -s -m "release" v-blob "$(git hash-object -w go.mod)" 2>/dev/null
+git push -q origin v-blob 2>/dev/null && fail "tag of a blob"
+git tag -s -m "inner secretword" inner 2>/dev/null
+git tag -s -m "outer" v-nested inner 2>/dev/null
+git push -q origin v-nested 2>/dev/null && fail "word in the inner tag of a nested tag"
 GIT_COMMITTER_DATE="2026-01-01T10:00:00+0300" git tag -s -m "release" v3 2>/dev/null
 git push -q origin v3 2>/dev/null && fail "non-UTC tag date"
 
@@ -175,10 +215,12 @@ git push -q origin v3 2>/dev/null && fail "non-UTC tag date"
 expired_key=$(genkey "Expired Key <exp@example.org>")
 git checkout -q -b expired main
 add a.txt "hello" -S"$expired_key"
+git tag -s -u "$expired_key" -m "release" v-expired main 2>/dev/null
 gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-set-expire "$expired_key" seconds=1 2>/dev/null
 sleep 2
 printf '%s\n' "$expired_key" >"$ANARCHY_GATE_DIR/signing-key"
 git push -q origin expired 2>/dev/null && fail "signature by an expired key"
+git push -q origin v-expired 2>/dev/null && fail "tag signature by an expired key"
 printf '%s\n' "$key" >"$ANARCHY_GATE_DIR/signing-key"
 git checkout -q main
 

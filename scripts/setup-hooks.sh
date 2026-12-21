@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Installs the private-word gate (design 7) for this clone: links
-# .git/hooks/pre-push to scripts/pre-push (an existing different hook is kept
-# as pre-push.replaced-<time>) and creates the missing config files in
-# ${ANARCHY_GATE_DIR:-$HOME/.config/anarchy} (dir 700, files 600):
+# Installs the private-word gate (design 7) for this clone. It copies
+# scripts/pre-push and scripts/gate-lib.sh to <config dir>/hook/ and writes
+# .git/hooks/pre-push as a stub that runs that copy, so the hook does not depend on the
+# checked-out branch (a branch without it, or with a changed one, can neither
+# skip nor change it); run it again after the gate changed. An existing
+# different hook is kept as pre-push.replaced-<time>. It also creates the
+# missing config files in ${ANARCHY_GATE_DIR:-$HOME/.config/anarchy}
+# (dir 700, files 600):
 #   identity     from git's user.name and user.email
 #   signing-key  the full fingerprint of git's user.signingkey
 #   private-words  a commented template; the gate refuses until it holds a pattern
@@ -17,24 +21,37 @@ die() {
 }
 
 root=$(git rev-parse --show-toplevel) || die "not in a git work tree"
+for f in pre-push gate-lib.sh; do
+	[ -f "$root/scripts/$f" ] || die "scripts/$f is missing"
+done
+
+dir=${ANARCHY_GATE_DIR:-$HOME/.config/anarchy}
+(umask 077 && mkdir -p "$dir/hook")
+chmod 700 "$dir" "$dir/hook"
+for f in pre-push gate-lib.sh; do
+	install -m 700 "$root/scripts/$f" "$dir/hook/.$f.tmp"
+	mv -f "$dir/hook/.$f.tmp" "$dir/hook/$f"
+done
+target="$dir/hook/pre-push"
+echo "setup-hooks: installed the gate in $dir/hook"
+
 hooks=$(cd "$root" && git rev-parse --path-format=absolute --git-path hooks)
-target="$root/scripts/pre-push"
-[ -x "$target" ] || die "$target missing or not executable"
 mkdir -p "$hooks"
 link="$hooks/pre-push"
+# A stub, not a symlink: git skips a dangling hook silently, while the stub
+# fails (and so refuses the push) when the installed gate is gone.
+stub=$(printf '#!/bin/sh\n# Installed by scripts/setup-hooks.sh: runs the private-word gate.\nexec %q "$@"\n' "$target")
 if [ -e "$link" ] || [ -L "$link" ]; then
-	if [ "$(readlink -f "$link")" != "$(readlink -f "$target")" ]; then
+	if [ -L "$link" ] || [ "$(cat "$link")" != "$stub" ]; then
 		old="$link.replaced-$(date -u +%Y%m%dT%H%M%SZ)"
 		mv "$link" "$old"
 		echo "setup-hooks: kept the old hook as $old"
 	fi
 fi
-ln -sfn "$target" "$link"
-echo "setup-hooks: $link -> $target"
-
-dir=${ANARCHY_GATE_DIR:-$HOME/.config/anarchy}
-(umask 077 && mkdir -p "$dir")
-chmod 700 "$dir"
+printf '%s\n' "$stub" >"$link.tmp"
+chmod 755 "$link.tmp"
+mv -f "$link.tmp" "$link"
+echo "setup-hooks: $link runs $target"
 
 # new_file <name> <content>: writes a config file of mode 600 unless it exists.
 new_file() {

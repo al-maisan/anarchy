@@ -73,6 +73,23 @@ run stdin-clean sent "clean stdin" -- pr create --title "x" --body-file -
 	echo "FAIL stdin-clean: gh did not get the checked text" >&2
 	failures=$((failures + 1))
 }
+run attached-F-word refused -- issue create --title "x" "-F$tmp/word.md"
+run attached-F-eq-word refused -- issue create --title "x" "-F=$tmp/word.md"
+run attached-F-clean sent -- issue create --title "x" "-F$tmp/clean.md"
+run attached-b-word refused -- issue create -tx "-bsecretword"
+run attached-tb-clean sent -- issue create -tx -bclean
+run editor refused -- pr create --title "x" --body "y" --editor
+run editor-short refused -- issue comment 5 -e
+run web refused -- pr create --title "x" --body "y" --web
+run web-short refused -- pr create --title "x" --body "y" -w
+run grouped-editor refused -- pr create --title "x" --body "y" -de
+run recover refused -- pr create --title "x" --body "y" --recover f.json
+run create-no-body refused -- pr create --title "x"
+run create-no-title refused -- issue create --body "y"
+run create-fill sent -- pr create --fill
+run comment-no-body refused -- pr comment 5
+run edit-no-flag refused -- pr edit 5
+run edit-label sent -- pr edit 5 --add-label docs
 run missing-file refused -- pr create --title "x" --body-file "$tmp/none.md"
 run flag-without-file refused -- pr create --title "x" --body-file
 run other-command usage -- api repos
