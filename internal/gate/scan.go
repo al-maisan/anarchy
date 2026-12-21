@@ -38,10 +38,11 @@ type Hit struct {
 // Scan returns the lines of text that hold a private word, the maintainer's
 // name parts or email, or the account. Two exceptions are removed first, as
 // exact strings: the module path and "Copyright (C) <year>[-<year>] <name>".
-// Text that is not valid UTF-8 is also read as Latin-1, and text with NUL
-// bytes also as UTF-16 (both byte orders, from both byte offsets: a line
-// cut out of UTF-16 text may start in the middle of a unit), so non-ASCII
-// words in those encodings are found too.
+// Text that is not valid UTF-8 is also read as Latin-1, and all text also
+// as UTF-16 (both byte orders, from both byte offsets: a line cut out of
+// UTF-16 text may start in the middle of a unit; UTF-16 of non-Latin
+// letters need not hold a NUL byte), so words in those encodings are found
+// too. Read as UTF-16, normal text turns into noise that matches nothing.
 func (c *Config) Scan(label, text string) []Hit {
 	var hits []Hit
 	seen := map[string]bool{}
@@ -69,7 +70,7 @@ func decodings(text string) []string {
 		}
 		out = append(out, string(r))
 	}
-	if strings.IndexByte(text, 0) >= 0 {
+	if len(text) > 1 {
 		for start := 0; start < 2; start++ {
 			for _, le := range []bool{true, false} {
 				u := make([]uint16, 0, len(text)/2)

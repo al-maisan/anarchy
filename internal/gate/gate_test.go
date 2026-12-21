@@ -15,7 +15,7 @@ func testConfig(t *testing.T, override map[string]string) (string, *Config, erro
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{
-		"private-words": "# test\n\nsecret[- ]?word\nschlüssel\nnfd-pa\u0301ttern\n",
+		"private-words": "# test\n\nsecret[- ]?word\nтайна\nschlüssel\nnfd-pa\u0301ttern\n",
 		"identity":      "Quill Zephyrson <qz@example.org>\nHelper Bot <bot@example.org>\n",
 		"signing-key":   "1111111111111111111111111111111111111111\n",
 		"module":        "github.com/example-acct/proj\n",
@@ -105,7 +105,11 @@ func TestScan(t *testing.T) {
 		"der SCHL\xdcSSEL":                               true,
 		"\x00d\x00e\x00r\x00 \x00S\x00C\x00H\x00L\x00\xdc\x00S\x00S\x00E\x00L": true,
 		"d\x00e\x00r\x00 \x00S\x00C\x00H\x00L\x00\xdc\x00S\x00S\x00E\x00L\x00": true,
-		"nfd-p\u00e1ttern":                              true,
+		"nfd-p\u00e1ttern":                           true,
+		"\x42\x04\x30\x04\x39\x04\x3d\x04\x30\x04":   true,
+		"\x04\x42\x04\x30\x04\x39\x04\x3d\x04\x30":   true,
+		"x\x42\x04\x30\x04\x39\x04\x3d\x04\x30\x04":  true,
+		"plain text, nothing to see here, 1234 (ok)": false,
 		"Zephyrson":                                     true,
 		"mail qz@example.org":                           true,
 		"github.com/example-acct/other":                 true,
