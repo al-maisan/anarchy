@@ -58,10 +58,10 @@ Trust boundary: anarchy-api only turns HTTP into inbox entries and decides nothi
 
 ### 3.3 Tokens and video rooms
 
-- **Keys.** The master key is a credential file with a number, its **epoch** (`master.1`, `master.2`, …); the highest number is the current one. Each tenant's key = `HMAC-SHA256(master of that epoch, "token" || name)`. A link of tenant A therefore never verifies for tenant B. Every request state file stores the epoch it was made under, and its links, video room and event mark are checked with the key of **that** epoch. Rotation and retiring old epochs: 3.13.
-- Token = `<request-id>.<mac>`, `mac = base64url(HMAC-SHA256(tenant key, len(id) || id || purpose))`. Purposes: `confirm`, `cancel`, `reschedule` (with the generation, 3.19), and `host-reschedule` / `host-cancel` for the links in the tenant's notice mail. One lookup by ID, one constant-time compare. Derived, so a retry sends the same link; no raw token stored.
+- **Keys.** The master key is a credential file with a number, its **epoch** (`master.1`, `master.2`, …); the highest number is the current one. Each tenant's key = `HMAC-SHA256(master of that epoch, enc("token", name))`. A link of tenant A therefore never verifies for tenant B. Every request state file stores the epoch it was made under, and its links, video room and event mark are checked with the key of **that** epoch. Rotation and retiring old epochs: 3.13.
+- Token = `<request-id>.<mac>`, `mac = base64url(HMAC-SHA256(tenant key, enc(id, purpose)))`, for the reschedule purposes `enc(id, purpose, generation)`; base64url without padding, 43 characters; the request ID is a lower-case UUID v4. Purposes: `confirm`, `cancel`, `reschedule` (with the generation, 3.19), and `host-reschedule` / `host-cancel` for the links in the tenant's notice mail. One lookup by ID, one constant-time compare. Derived, so a retry sends the same link; no raw token stored.
 - The "never mail me again" token stands alone (no request ID) and uses its **own key credential**, which is not derived from the master key and is not rotated with it (3.18, 3.13). The same key has four uses, each as `HMAC(key, purpose || 0x00 || input)` with a fixed, different purpose string: `nomail-token` (the link), `nomail-list` (the stored hash), `label` (tenant labels, 3.14), `addr-count` (the per-address counter, 3.18). So all four survive a master-key rotation.
-- Video room (if `video_url_template` is set): `room = base32lower(HMAC-SHA256(tenant key, len(id) || id || "video"))` cut to 26 characters (`[a-z2-7]`, 130 bits). The finished URL is written into the request state in the same write that sets `booking` and used from then on (event, mails, re-sent mails), so a later key change does not alter booked rooms. The template must be `https` with exactly one `{room}` placeholder in the path and a host from the operator's list; otherwise anarchy-core refuses to start. The URL is never logged (request ID only).
+- Video room (if `video_url_template` is set): `room = base32lower(HMAC-SHA256(tenant key, enc(id, "video")))` cut to 26 characters (`[a-z2-7]`, 130 bits). The finished URL is written into the request state in the same write that sets `booking` and used from then on (event, mails, re-sent mails), so a later key change does not alter booked rooms. The template must be `https` with exactly one `{room}` placeholder in the path and a host from the operator's list; otherwise anarchy-core refuses to start. The URL is never logged (request ID only).
 - The master keys and the never-mail key are credentials: losing a master key kills the links and event marks made under it (not booked rooms). Back them up (README).
 
 ### 3.4 anarchy-api (public code)
@@ -225,7 +225,7 @@ Optional (isolation level 3, 3.21), for hosts that hold other sensitive data.
 - Outbound rules (9): SMTP port only to public addresses (loopback, RFC 1918, link-local, CGNAT, ULA dropped), DNS only to fixed resolvers. A compromised core can still send data out by mail or DNS queries; accepted (5).
 
 **Booking abuse** (3.5 step 2):
-- Rate-limit key per address: lower case, `+tag` removed, and for `gmail.com`/`googlemail.com` dots removed too (the delivery address is never changed).
+- Rate-limit key per address (also the input of the never-mail list and the address counter): Unicode NFC, lower case, `+tag` removed, and for `gmail.com`/`googlemail.com` dots removed too and `googlemail.com` read as `gmail.com` (the delivery address is never changed).
 - Caps: confirm mails per domain per day (e.g. 20; large providers count by the full key, not the domain); **caps per tenant** on future bookings (a share of the slots in the horizon) and on new bookings per day and per week (defaults in 3.20; there is no global booking cap); when reached, that page is `paused` with reason `bookings_cap` and the operator gets an alert.
 - Bulk clean-up after an attack: the `cancel` commands of 3.16.
 - ALTCHA: the replay cache is **fail-closed**: when full, `POST /api/<name>/book` answers 503, entries are never evicted before they expire; difficulty scales with the rate of both `GET /api/<name>/challenge` and `POST /api/<name>/book`.
@@ -239,12 +239,12 @@ Optional (isolation level 3, 3.21), for hosts that hold other sensitive data.
 - CLI subcommands refuse to run as root; root calls them through `anarchyctl`, which runs them as `anarchy-core` in a transient unit with the core unit's sandbox and credentials (3.13), so no root-owned files appear in its state.
 
 **Field rules** (3.7, stricter):
-- `email`: exactly a bare address: `net/mail` result with empty name, raw input equal to the parsed address, no quotes, spaces, `;`, `:`, `\`, `<`, `>`.
+- `email`: exactly a bare address: `net/mail` result with empty name, raw input equal to the parsed address, no quotes, spaces, `;`, `:`, `\`, `<`, `>`; an ASCII domain (an IDN domain is refused: it is the same mailbox as its `xn--` form, and two spellings would give two never-mail and limit keys).
 - `name`, `note`: reject Unicode categories `Cc` and `Cf` (incl. BiDi overrides `U+202A`–`U+202E`, `U+2066`–`U+2069`) besides CR/LF.
 - iCalendar: text values escaped per RFC 5545; parameter values (e.g. `ATTENDEE;CN=`) encoded per RFC 6868 and quoted, `"` never raw.
 - The video URL and the guest's note each go into an own property (`X-ANARCHY-VIDEO-URL`, `X-ANARCHY-NOTE`), never only into the description; what `anarchy rebuild` accepts is in 3.21.
 
-**HMAC encoding** (3.3, 3.9): every variable-length field is prefixed by its length as a 4-byte big-endian unsigned integer; field order fixed and documented.
+**HMAC encoding** (3.3, 3.9): `enc(…)` is the fields in the order written; every variable-length field (a string) is prefixed by its length as a 4-byte big-endian unsigned integer, a number (the generation) is 8 bytes big-endian without a length. Implemented and documented in `internal/keys`, with test vectors in `internal/keys/testdata/`. The never-mail key uses `HMAC(key, purpose || 0x00 || input)` instead (3.3); its address input is the normalised address key of "Booking abuse" above (`fields.AddressKey`), so an opt-out covers every spelling of the address.
 
 **Configuration split** (3.4): per tenant, core pushes a public part (served by `GET /api/<name>/config`: title, texts, time zone, slot length, privacy note) and an api-only part (limits, `trusted_proxy`, `client_ip_header`; never served).
 
@@ -569,7 +569,7 @@ No rights change, no Radicale restart and no sync break at `tenant add`. An oper
 
 | Point | Rule |
 |---|---|
-| Format | `<request-id>.<mac>`, `mac = HMAC(tenant key, id ‖ purpose ‖ generation)`, length-prefixed; purpose `reschedule` (guest) or `host-reschedule` (tenant); cancel: `cancel` or `host-cancel`, without generation |
+| Format | `<request-id>.<mac>`, `mac = HMAC(tenant key, enc(id, purpose, generation))` (3.12); purpose `reschedule` (guest) or `host-reschedule` (tenant); cancel: `cancel` or `host-cancel`, without generation |
 | Single use | `generation` goes up by one on every successful move. Core checks the current and at most the 3 generations before; a used old link gets one "use your latest mail" mail per day; anything else is dropped silently |
 | Cancel link | Not bound to the generation; works until the start |
 | Expiry | Until `start − notice for moving`; later → one "too late" mail |

@@ -46,6 +46,9 @@ func TestAddress(t *testing.T) {
 		"anna":                              false,
 		"a@b@example.org":                   false,
 		"anna@example.org,b@example.org":    false,
+		"victim@m\u00fcller.de":             false,
+		"victim@xn--mller-kva.de":           true,
+		"m\u00fcller@example.org":           true,
 		strings.Repeat("a", 250) + "@x.org": false,
 	} {
 		if err := Address(in); (err == nil) != ok {
@@ -69,6 +72,24 @@ func TestHostname(t *testing.T) {
 	} {
 		if err := Hostname(in); (err == nil) != ok {
 			t.Errorf("Hostname(%q) = %v, want ok=%v", in, err, ok)
+		}
+	}
+}
+
+func TestAddressKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"guest@example.org":        "guest@example.org",
+		"Guest+Promo@Example.ORG":  "guest@example.org",
+		"guest+a+b@example.org":    "guest@example.org",
+		"first.last@example.org":   "first.last@example.org",
+		"First.Last+x@gmail.com":   "firstlast@gmail.com",
+		"f.i.r.s.t@googlemail.com": "first@gmail.com",
+		"m\u00fcller@example.org":  "m\u00fcller@example.org",
+		"mu\u0308ller@example.org": "m\u00fcller@example.org",
+		"M\u00dcLLER@example.org":  "m\u00fcller@example.org",
+	} {
+		if got := AddressKey(in); got != want {
+			t.Errorf("AddressKey(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
