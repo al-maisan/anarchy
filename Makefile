@@ -5,7 +5,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/al-maisan/anarchy/internal/buildinfo.version=$(VERSION)
 
-.PHONY: build test test-scripts lint vuln spdx licences repro secrets go-version hooks clean
+.PHONY: build test test-scripts fuzz lint vuln spdx licences repro secrets go-version hooks clean
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/anarchy ./cmd/anarchy
@@ -21,11 +21,18 @@ test-scripts:
 	scripts/pre-push_test.sh
 	scripts/gh-checked_test.sh
 
+# Short fuzz runs of the gate's parsers (FUZZTIME per target).
+FUZZTIME ?= 10s
+fuzz:
+	for f in FuzzParseCommit FuzzParseTag FuzzParseArmor FuzzCheckSignaturePacket FuzzScan; do \
+		go test -run='^$$' -fuzz="^$$f$$" -fuzztime=$(FUZZTIME) ./internal/gate/ || exit 1; \
+	done
+
 lint:
 	test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)
 	go vet ./...
 	go tool staticcheck ./...
-	shellcheck -x $$(git ls-files '*.sh') scripts/pre-push
+	shellcheck -x $$(git ls-files '*.sh')
 
 vuln:
 	go tool govulncheck ./...
@@ -47,7 +54,8 @@ secrets:
 go-version:
 	scripts/go-version-check.sh
 
-# Installs the private-word pre-push gate for this clone (maintainers).
+# Builds the private-word gate (cmd/anarchy-gate) and installs the pre-push
+# hook for this clone (maintainers).
 hooks:
 	scripts/setup-hooks.sh
 

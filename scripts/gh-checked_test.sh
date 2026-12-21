@@ -16,6 +16,7 @@ mkdir -m 700 "$ANARCHY_GATE_DIR"
 	printf '%s\n' 0123456789ABCDEF0123456789ABCDEF01234567 >"$ANARCHY_GATE_DIR/signing-key"
 	printf 'github.com/example-acct/proj\n' >"$ANARCHY_GATE_DIR/module"
 )
+(cd "$src/.." && CGO_ENABLED=0 go build -o "$ANARCHY_GATE_DIR/hook/anarchy-gate" ./cmd/anarchy-gate)
 git init -q "$tmp/repo"
 cd "$tmp/repo"
 

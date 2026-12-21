@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Installs the private-word gate (design 7) for this clone. It copies
-# scripts/pre-push and scripts/gate-lib.sh to <config dir>/hook/ and writes
-# .git/hooks/pre-push as a stub that runs that copy, so the hook does not depend on the
-# checked-out branch (a branch without it, or with a changed one, can neither
-# skip nor change it); run it again after the gate changed. An existing
-# different hook is kept as pre-push.replaced-<time>. It also creates the
-# missing config files in ${ANARCHY_GATE_DIR:-$HOME/.config/anarchy}
+# Installs the private-word gate (design 7) for this clone. It builds
+# cmd/anarchy-gate into <config dir>/hook/ and writes .git/hooks/pre-push as
+# a stub that runs that binary, so the hook does not depend on the
+# checked-out branch (a branch can neither drop nor change it); run it again
+# after the gate changed (the hook says when the sources differ). An
+# existing different hook is kept as pre-push.replaced-<time>. It also
+# creates the missing config files in ${ANARCHY_GATE_DIR:-$HOME/.config/anarchy}
 # (dir 700, files 600):
-#   identity     from git's user.name and user.email
-#   signing-key  the full fingerprint of git's user.signingkey
-#   module       the module path from go.mod (run setup on the main branch)
+#   identity       from git's user.name and user.email
+#   signing-key    the full fingerprint of git's user.signingkey
+#   module         the module path from go.mod (run setup on the main branch)
 #   private-words  a commented template; the gate refuses until it holds a pattern
-# Existing config files are never changed.
+# Existing config files are never changed. ANARCHY_GATE_SRC (default: this
+# clone) is where the gate is built from.
 set -euo pipefail
 
 die() {
@@ -22,26 +23,25 @@ die() {
 }
 
 root=$(git rev-parse --show-toplevel) || die "not in a git work tree"
-for f in pre-push gate-lib.sh; do
-	[ -f "$root/scripts/$f" ] || die "scripts/$f is missing"
-done
+src=${ANARCHY_GATE_SRC:-$root}
+[ -d "$src/cmd/anarchy-gate" ] || die "$src/cmd/anarchy-gate is missing"
 
 dir=${ANARCHY_GATE_DIR:-$HOME/.config/anarchy}
 (umask 077 && mkdir -p "$dir/hook")
 chmod 700 "$dir" "$dir/hook"
-for f in pre-push gate-lib.sh; do
-	install -m 700 "$root/scripts/$f" "$dir/hook/.$f.tmp"
-	mv -f "$dir/hook/.$f.tmp" "$dir/hook/$f"
-done
-target="$dir/hook/pre-push"
-echo "setup-hooks: installed the gate in $dir/hook"
+bin="$dir/hook/anarchy-gate"
+(cd "$src" && CGO_ENABLED=0 go build -trimpath -o "$bin.tmp" ./cmd/anarchy-gate)
+chmod 700 "$bin.tmp"
+mv -f "$bin.tmp" "$bin"
+(cd "$src" && git rev-parse HEAD:internal/gate HEAD:cmd/anarchy-gate) >"$dir/hook/source" 2>/dev/null || rm -f "$dir/hook/source"
+echo "setup-hooks: built the gate into $bin"
 
 hooks=$(cd "$root" && git rev-parse --path-format=absolute --git-path hooks)
 mkdir -p "$hooks"
 link="$hooks/pre-push"
 # A stub, not a symlink: git skips a dangling hook silently, while the stub
 # fails (and so refuses the push) when the installed gate is gone.
-stub=$(printf '#!/bin/sh\n# Installed by scripts/setup-hooks.sh: runs the private-word gate.\nexec %q "$@"\n' "$target")
+stub=$(printf '#!/bin/sh\n# Installed by scripts/setup-hooks.sh: runs the private-word gate.\nexec %q pre-push "$@"\n' "$bin")
 if [ -e "$link" ] || [ -L "$link" ]; then
 	if [ -L "$link" ] || [ "$(cat "$link")" != "$stub" ]; then
 		old="$link.replaced-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -52,7 +52,7 @@ fi
 printf '%s\n' "$stub" >"$link.tmp"
 chmod 755 "$link.tmp"
 mv -f "$link.tmp" "$link"
-echo "setup-hooks: $link runs $target"
+echo "setup-hooks: $link runs $bin"
 
 # new_file <name> <content>: writes a config file of mode 600 unless it exists.
 new_file() {

@@ -16,26 +16,31 @@ synthetic data. Deployment problems are handled privately.
 
 ## Maintainer setup: the private-word gate
 
-`make hooks` installs a pre-push gate. It refuses a push when a new commit,
-file name, branch or tag name holds a private word, the maintainer's name
-or address, or the GitHub account outside the module path; when author or
-committer is not an expected identity; when a date is not UTC; when a
-commit is not signed by the expected key; or when a tag is not annotated
-and signed by that key. It checks against the tracking refs of the remote
-being pushed to, so push to a named remote whose push and fetch URL are
-the same. The word list, identities, key fingerprint and module path live
-outside the repo, in `~/.config/anarchy/` (mode 600);
-see `scripts/gate-lib.sh`. The gate itself is a copy in
-`~/.config/anarchy/hook/`, so the checked-out branch cannot change or drop
-it: run `make hooks` again after it changed (the hook says when the work
-tree's version differs). Commit with `TZ=UTC`. Create PRs, issues and
-comments through `scripts/gh-checked.sh pr create …`, which runs the same
-check on the text first (no editor, browser or prompts).
+`make hooks` builds the private-word gate (`cmd/anarchy-gate`,
+`internal/gate`) and installs it as the pre-push hook. It refuses a push
+when a new commit, file name, branch or tag holds a private word, the
+maintainer's name or address, or the GitHub account outside the module
+path; when author, committer or tagger is not an expected identity; when a
+date is not UTC; or when a commit or tag is not signed by the expected key.
+Every line of a pushed commit or tag must have an exact known form
+(headers, signature armor, a plain OpenPGP signature packet), so no part
+of an object carries unchecked text; only commits and annotated tags may
+be pushed. It checks against the tracking refs of the remote being pushed
+to, so push to a named remote whose push and fetch URL are the same.
+
+The word list (RE2 regexes, matched without case), identities, key
+fingerprint and module path live outside the repo, in `~/.config/anarchy/`
+(mode 600). The gate is built into `~/.config/anarchy/hook/`, so the
+checked-out branch cannot change or drop it: run `make hooks` again after
+it changed (the hook says when the sources differ). Commit with `TZ=UTC`;
+tag with `git tag -s`. Create PRs, issues and comments through
+`scripts/gh-checked.sh pr create …`, which runs the same check on the text
+first (no editor, browser or prompts).
 
 Limits of the gate (known, accepted): `git push --no-verify` skips it;
-words split over two lines, look-alike letters from other scripts,
-decomposed accents (NFD), and words inside encoded or compressed data
-(base64, archives, images) are not found.
+words split over two lines, look-alike letters from other scripts, and
+words inside encoded or compressed data (base64, archives, images) are
+not found.
 
 ## Contributor licence agreement
 

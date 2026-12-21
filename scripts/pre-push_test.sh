@@ -7,6 +7,10 @@
 set -euo pipefail
 
 src=$(cd "$(dirname "$0")" && pwd)
+# The gate is built from this repo, with the real Go caches (HOME changes below).
+export ANARCHY_GATE_SRC="${src%/scripts}"
+GOCACHE=$(go env GOCACHE) GOMODCACHE=$(go env GOMODCACHE) GOPATH=$(go env GOPATH)
+export GOCACHE GOMODCACHE GOPATH
 tmp=$(mktemp -d)
 export GNUPGHOME="$tmp/gnupg"
 cleanup() {
@@ -40,7 +44,7 @@ work="$tmp/work"
 git init -q "$work"
 cd "$work"
 mkdir scripts
-cp "$src/gate-lib.sh" "$src/pre-push" "$src/setup-hooks.sh" scripts/
+cp "$src/setup-hooks.sh" scripts/
 printf 'module github.com/example-acct/proj\n\ngo 1.27\n' >go.mod
 git add -A
 git commit -q -m "initial"
@@ -56,11 +60,9 @@ fail() {
 printf '#!/bin/sh\nexit 0\n' >.git/hooks/pre-push
 chmod +x .git/hooks/pre-push
 scripts/setup-hooks.sh >/dev/null
-grep -qF "$ANARCHY_GATE_DIR/hook/pre-push" .git/hooks/pre-push || fail "setup: hook does not run the installed copy"
+grep -qF "$ANARCHY_GATE_DIR/hook/anarchy-gate" .git/hooks/pre-push || fail "setup: hook does not run the installed gate"
 [ -L .git/hooks/pre-push ] && fail "setup: hook is a symlink"
-for f in pre-push gate-lib.sh; do
-	cmp -s "scripts/$f" "$ANARCHY_GATE_DIR/hook/$f" || fail "setup: $f not copied"
-done
+[ -x "$ANARCHY_GATE_DIR/hook/anarchy-gate" ] || fail "setup: gate not built"
 [ "$(find .git/hooks -name "pre-push.replaced-*" | wc -l)" = 1 ] || fail "setup: old hook kept exactly once"
 [ "$(cat "$ANARCHY_GATE_DIR/identity")" = "$name <$email>" ] || fail "setup: identity"
 [ "$(cat "$ANARCHY_GATE_DIR/signing-key")" = "$key" ] || fail "setup: signing-key"
@@ -146,6 +148,12 @@ try branch-without-the-gate block no_gate_in_branch
 try zero-width-space block add a.txt "$(printf 'secret\342\200\213word')"
 try soft-hyphen block add a.txt "$(printf 'secret\302\255word')"
 try bom-inside block add a.txt "$(printf 'secret\357\273\277word')"
+try lri-inside block add a.txt "$(printf 'secret\342\201\246word')"
+try variation-selector block add a.txt "$(printf 'secret\357\270\217word')"
+try mongolian-vs block add a.txt "$(printf 'secret\341\240\216word')"
+try cgj-inside block add a.txt "$(printf 'secret\315\217word')"
+try fullwidth block add a.txt "$(printf '\357\275\223\357\275\205\357\275\203\357\275\222\357\275\205\357\275\224word')"
+try nfd-word block add a.txt "$(printf 'schlu\314\210ssel')"
 wrong_author() { add a.txt "hello" --author "$name <wrong@example.org>"; }
 try wrong-author block wrong_author
 wrong_committer() { GIT_COMMITTER_EMAIL=wrong@example.org add a.txt "hello"; }
@@ -292,6 +300,12 @@ signed_commit_with() {
 		printf '%s\n' "$body" | sed '1,/^$/d'
 	} | git hash-object -t commit -w --literally --stdin
 }
+# A second signature block (git ignores gpgsig-sha256 in a SHA-1 repo).
+c=$(git cat-file commit "$(git rev-parse main)")
+c2=$(printf '%s\n' "$c" | awk 'BEGIN { done = 0 } { print } /^ -----END PGP SIGNATURE-----$/ && !done { print "gpgsig-sha256 -----BEGIN PGP SIGNATURE-----"; print " "; print " secretwordAA"; print " -----END PGP SIGNATURE-----"; done = 1 }' |
+	git hash-object -t commit -w --literally --stdin)
+git update-ref refs/heads/second-sig "$c2"
+git push -q origin second-sig 2>/dev/null && fail "commit with a second (gpgsig-sha256) signature block"
 c=$(signed_commit_with "x-note hello")
 [ "$(git log -1 --format=%G? "$c")" = G ] || fail "test setup: hand-made commit not validly signed"
 git update-ref refs/heads/extra-header "$c"
@@ -345,7 +359,7 @@ git push -q origin v-after-cksum 2>/dev/null && fail "tag with a line after the 
 # are inside the signed data: refused, also when clean.
 k=0
 for opt in "sig-notation test@example.org=secretword" "sig-notation test@example.org=hello" \
-	"sig-policy-url https://example.org/p" "sender $email"; do
+	"sig-policy-url https://example.org/p" "sig-policy-url !https://example.org/critical" "sender $email"; do
 	k=$((k + 1))
 	printf '%s\n' "$opt" >>"$GNUPGHOME/gpg.conf"
 	git checkout -q -b "subpkt-$k" main

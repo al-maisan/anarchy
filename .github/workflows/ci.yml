@@ -33,6 +33,7 @@ jobs:
       - run: make lint
       - run: make test
       - run: make test-scripts
+      - run: make fuzz
       - run: make spdx
       - run: make licences
       - run: make vuln
