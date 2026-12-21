@@ -285,6 +285,21 @@ git update-ref refs/heads/extra-header "$c"
 git push -q origin extra-header 2>/dev/null && fail "commit with an extra header"
 git update-ref refs/heads/merge-tag "$(signed_commit_with "mergetag object $(git rev-parse main)")"
 git push -q origin merge-tag 2>/dev/null && fail "commit with a mergetag header"
+k=0
+for h in "encoding secretword" "encoding ISO-8859-1" " stray continuation" "parent 1234"; do
+	k=$((k + 1))
+	git update-ref "refs/heads/header-$k" "$(signed_commit_with "$h")"
+	git push -q origin "header-$k" 2>/dev/null && fail "commit with header '$h'"
+done
+
+# A BEGIN line at the end of the message must not hide the real signature
+# block (with an armor header) from the check.
+printf 'comment hello\n' >>"$GNUPGHOME/gpg.conf"
+git checkout -q -b fake-begin main
+add a.txt "hello" -m "change" -m "-----BEGIN PGP SIGNATURE-----"
+sed -i '/^comment /d' "$GNUPGHOME/gpg.conf"
+git push -q origin fake-begin 2>/dev/null && fail "BEGIN line in the message hides armor headers"
+git checkout -q main
 
 # A signed tag object whose inner name differs from the ref name.
 tagbody=$(printf 'object %s\ntype commit\ntag secretword\ntagger %s %s +0000\n\nrelease\n' \

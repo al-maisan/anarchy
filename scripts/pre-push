@@ -69,14 +69,25 @@ file_names() {
 	fi | tr '\000' '\n'
 }
 
-# bad_headers <object text> <allowed names, a regex>: prints the names of
-# header lines (before the first blank line; continuation lines start with a
-# space) that are not allowed. Extra headers (e.g. mergetag) carry free text.
+# bad_headers <object text> <commit|tag>: prints each header line (before
+# the first blank line) that does not have its exact form. Only these are
+# allowed, so no header can carry free text: commit: tree, parent, author,
+# committer, then gpgsig (its block goes on in lines that start with a
+# space); tag: object, type, tag (its value is scanned), tagger.
 bad_headers() {
-	awk -v ok="^($2)$" '
+	LC_ALL=C awk -v kind="$2" '
+		function hashlen(h) { return length(h) == 40 || length(h) == 64 }
 		/^$/ { exit }
-		/^ / { next }
-		{ if ($1 !~ ok) print $1 }
+		/^ / { if (!insig) print "continuation line"; next }
+		{ insig = 0 }
+		kind == "commit" && /^(tree|parent) [0-9a-f]+$/ && hashlen($2) { next }
+		kind == "commit" && /^(author|committer) [^<>]+ <[^<>]+> [0-9]+ [+-][0-9][0-9][0-9][0-9]$/ { next }
+		kind == "commit" && /^gpgsig(-sha256)? -----BEGIN (PGP|SSH) SIGNATURE-----$/ { insig = 1; next }
+		kind == "tag" && /^object [0-9a-f]+$/ && hashlen($2) { next }
+		kind == "tag" && /^type (commit|tag|tree|blob)$/ { next }
+		kind == "tag" && /^tag [^[:space:]]+$/ { next }
+		kind == "tag" && /^tagger [^<>]+ <[^<>]+> [0-9]+ [+-][0-9][0-9][0-9][0-9]$/ { next }
+		{ print $1 }
 	' <<<"$1"
 }
 
@@ -96,9 +107,11 @@ check_commit() {
 	local c=$1 s ident raw extra
 	s=$(git rev-parse --short "$c")
 	raw=$(git cat-file commit "$c")
-	extra=$(bad_headers "$raw" 'tree|parent|author|committer|encoding|gpgsig|gpgsig-sha256')
-	[ -z "$extra" ] || bad "commit $s: header not allowed: $(tr '\n' ' ' <<<"$extra")"
-	sig_has_armor_headers "$raw" && bad "commit $s: signature has armor header lines (e.g. Comment:); not allowed"
+	extra=$(bad_headers "$raw" commit)
+	[ -z "$extra" ] || bad "commit $s: header not allowed or malformed: $(tr '\n' ' ' <<<"$extra")"
+	# Only the header holds the signature; a BEGIN line in the message must
+	# not be taken for it.
+	sig_has_armor_headers "$(sed '/^$/,$d' <<<"$raw")" && bad "commit $s: signature has armor header lines (e.g. Comment:); not allowed"
 	for ident in "$(git log -1 --format='%an <%ae>' "$c")" "$(git log -1 --format='%cn <%ce>' "$c")"; do
 		gate_identity_ok "$ident" || bad "commit $s: author or committer is not an allowed identity"
 	done
@@ -134,8 +147,8 @@ check_tag() {
 		[ "$depth" -le 10 ] || { bad "$ref: tag chain too long"; return; }
 		obj=$(git cat-file tag "$sha")
 		local extra
-		extra=$(bad_headers "$obj" 'object|type|tag|tagger')
-		[ -z "$extra" ] || bad "$ref: tag header not allowed: $(tr '\n' ' ' <<<"$extra")"
+		extra=$(bad_headers "$obj" tag)
+		[ -z "$extra" ] || bad "$ref: tag header not allowed or malformed: $(tr '\n' ' ' <<<"$extra")"
 		sig_has_armor_headers "$obj" && bad "$ref: tag signature has armor header lines (e.g. Comment:); not allowed"
 		sed -n 's/^tag //p' <<<"$obj" | gate_scan "$ref name in the tag object" || bad "$ref: the tag object's name holds private words"
 		tagger=$(sed -n 's/^tagger \(.*>\) [0-9]\{1,\} \([+-][0-9]\{4\}\)$/\1|\2/p' <<<"$obj")
