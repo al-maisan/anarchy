@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+
+	"github.com/al-maisan/anarchy/internal/fields"
 )
 
 // NoMail holds the never-mail key: a credential of its own, not derived
@@ -40,10 +42,11 @@ func (n *NoMail) sum(purpose, input string) []byte {
 	return h.Sum(nil)
 }
 
-// ListHash is the entry of addr on the "never mail me again" list. addr is
-// the address as the caller normalises it for the list.
+// ListHash is the entry of addr on the "never mail me again" list. The
+// address is normalised here (fields.AddressKey), so every spelling of it
+// gives the same entry: entries are kept for ever.
 func (n *NoMail) ListHash(addr string) string {
-	return hex.EncodeToString(n.sum(purposeList, addr))
+	return hex.EncodeToString(n.sum(purposeList, fields.AddressKey(addr)))
 }
 
 // Token is the "never mail me again" link token of addr: "<list hash>.<MAC>"
@@ -77,7 +80,7 @@ func (n *NoMail) Label(tenant string) string {
 }
 
 // AddrCountKey is the key of addr in the service-wide per-address counter
-// (design 3.18).
+// (design 3.18); the address is normalised like for ListHash.
 func (n *NoMail) AddrCountKey(addr string) string {
-	return hex.EncodeToString(n.sum(purposeAddrCount, addr))
+	return hex.EncodeToString(n.sum(purposeAddrCount, fields.AddressKey(addr)))
 }

@@ -27,13 +27,15 @@ type vectors struct {
 	Tenant       string            `json:"tenant"`
 	RequestID    string            `json:"request_id"`
 	Encoding     string            `json:"encoding_hex"` // enc("token", "anna", uint64(1))
-	TenantKey    string            `json:"tenant_key_hex"`
+	TenantKey    string            `json:"tenant_derived_hex"`
 	Tokens       map[string]string `json:"tokens"` // purpose[@generation] → token
 	Room         string            `json:"room"`
 	NoMailList   string            `json:"nomail_list"`
-	NoMailToken  string            `json:"nomail_token"`
+	NoMailToken  string            `json:"nomail_link"`
 	Label        string            `json:"label"`
-	AddrCountKey string            `json:"addr_count_key"`
+	AddrCountKey string            `json:"addr_counter"`
+	// The same address, spelt otherwise: the same list entry and counter.
+	OtherSpelling string `json:"other_spelling"`
 }
 
 func compute(t *testing.T) vectors {
@@ -67,6 +69,10 @@ func compute(t *testing.T) vectors {
 	}
 	v.NoMailList, v.NoMailToken = n.ListHash("guest@example.org"), n.Token("guest@example.org")
 	v.Label, v.AddrCountKey = n.Label("anna-k7q2x9"), n.AddrCountKey("guest@example.org")
+	v.OtherSpelling = "Guest+Promo@Example.ORG"
+	if n.ListHash(v.OtherSpelling) != v.NoMailList || n.AddrCountKey(v.OtherSpelling) != v.AddrCountKey {
+		t.Error("another spelling of the address gives another entry")
+	}
 	return v
 }
 

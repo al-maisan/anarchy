@@ -4,7 +4,7 @@
   "tenant": "anna-k7q2x9",
   "request_id": "0f8fad5b-d9cb-469f-a165-70867728950e",
   "encoding_hex": "00000005746f6b656e00000004616e6e610000000000000001",
-  "tenant_key_hex": "8f5c45e6b078e3171e8d20c66bbb041b607bc8f639df4c5e9a6557d8a1450a09",
+  "tenant_derived_hex": "8f5c45e6b078e3171e8d20c66bbb041b607bc8f639df4c5e9a6557d8a1450a09",
   "tokens": {
     "cancel": "0f8fad5b-d9cb-469f-a165-70867728950e.TX0Mb4xaxjHNpV34Vz8GF57e3OJyYZVjL2P3GiRZZcY",
     "confirm": "0f8fad5b-d9cb-469f-a165-70867728950e.ZGXiDlmMRrw58WiM2IjvTo0G2rPbc6LqThZ3TJNbdHs",
@@ -15,7 +15,8 @@
   },
   "room": "uim5qdkkpliioxqq3cn3xe64iv",
   "nomail_list": "29d30f97edf63269b4aaa8083eff7a75f6f9d680a2154b30b098bed0c1625917",
-  "nomail_token": "29d30f97edf63269b4aaa8083eff7a75f6f9d680a2154b30b098bed0c1625917.mWT0WyrbNPVl7AqPiC2X_CJRgs4vylipp0TyffHwpUI",
+  "nomail_link": "29d30f97edf63269b4aaa8083eff7a75f6f9d680a2154b30b098bed0c1625917.mWT0WyrbNPVl7AqPiC2X_CJRgs4vylipp0TyffHwpUI",
   "label": "t-99f8b655",
-  "addr_count_key": "f435abc7bde303c001b00e0bde2602bd0302b903640dfd663ed5b621d1c04d63"
+  "addr_counter": "f435abc7bde303c001b00e0bde2602bd0302b903640dfd663ed5b621d1c04d63",
+  "other_spelling": "Guest+Promo@Example.ORG"
 }

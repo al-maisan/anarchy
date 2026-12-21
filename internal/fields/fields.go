@@ -12,6 +12,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Text checks a short display text: valid UTF-8, at most max characters,
@@ -78,4 +80,28 @@ func Hostname(s string) error {
 		}
 	}
 	return nil
+}
+
+// AddressKey is the normalised form of an address for everything keyed by
+// address: the per-address limits, the service-wide counter and the "never
+// mail me again" list (design 3.12). Unicode NFC, lower case, the +tag of
+// the local part removed; for Gmail also the dots of the local part, and
+// googlemail.com read as gmail.com. It errs toward one key for several
+// spellings: an opt-out must cover them all. Mail always goes to the
+// address as given.
+func AddressKey(addr string) string {
+	a := strings.ToLower(norm.NFC.String(addr))
+	at := strings.LastIndexByte(a, '@')
+	if at < 0 {
+		return a
+	}
+	local, domain := a[:at], a[at+1:]
+	local, _, _ = strings.Cut(local, "+")
+	if domain == "googlemail.com" {
+		domain = "gmail.com"
+	}
+	if domain == "gmail.com" {
+		local = strings.ReplaceAll(local, ".", "")
+	}
+	return local + "@" + domain
 }

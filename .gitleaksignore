@@ -1,3 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # False positive: a made-up test fingerprint in a test fixture (since replaced).
 c06c888d772a69366ae3af69ec617eb0be4774cf:internal/gate/gate_test.go:generic-api-key:20
+# False positives: computed test vectors in commit 5a7d131 (fields since renamed).
+5a7d131c7395ce394dd19e3856e5cb468692a302:internal/keys/testdata/vectors.json:generic-api-key:7
+5a7d131c7395ce394dd19e3856e5cb468692a302:internal/keys/testdata/vectors.json:generic-api-key:18
+5a7d131c7395ce394dd19e3856e5cb468692a302:internal/keys/testdata/vectors.json:generic-api-key:20
