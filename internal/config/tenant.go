@@ -29,12 +29,12 @@ type Settings struct {
 	VideoURLTemplate string  `toml:"video_url_template"`
 	Windows          Windows `toml:"windows"`
 
-	SlotLength Duration `toml:"slot_length"`
-	Buffer     Duration `toml:"buffer"`
-	MinNotice  Duration `toml:"min_notice"`
-	Horizon    Duration `toml:"horizon"`
-	MoveNotice Duration `toml:"move_notice"` // 0 = the minimum notice
-	KeepEvents Duration `toml:"keep_events"` // 0 = keep
+	SlotLength Duration  `toml:"slot_length"`
+	Buffer     Duration  `toml:"buffer"`
+	MinNotice  Duration  `toml:"min_notice"`
+	Horizon    Duration  `toml:"horizon"`
+	MoveNotice *Duration `toml:"move_notice"` // unset = the minimum notice
+	KeepEvents Duration  `toml:"keep_events"` // 0 = keep
 
 	MaxMoves                 int `toml:"max_moves"`
 	ConfirmsPerAddressDay    int `toml:"confirms_per_address_day"`
@@ -144,8 +144,18 @@ func maxSlots(days [7][][2]int, slot time.Duration, horizon time.Duration) int {
 	return best + 2*60/int(slot.Minutes())
 }
 
-// checkRanges checks the ranges of every setting that has one (also for
-// the operator defaults, which have no tenant texts yet).
+// MoveNoticeOrMin is the notice for moving: move_notice, or the minimum
+// notice when it is not set (design 3.20).
+func (s *Settings) MoveNoticeOrMin() Duration {
+	if s.MoveNotice != nil {
+		return *s.MoveNotice
+	}
+	return s.MinNotice
+}
+
+// checkRanges checks every setting that has a range or a form, and every
+// text field that is set. For the operator defaults that is all: a default
+// that would make a tenant fail is a broken main config.
 func (s *Settings) checkRanges(m *Main) error {
 	const day = 24 * time.Hour
 	for _, e := range []error{
@@ -153,7 +163,7 @@ func (s *Settings) checkRanges(m *Main) error {
 		durRange("buffer", s.Buffer, 0, 120*time.Minute),
 		durRange("min_notice", s.MinNotice, 0, 30*day),
 		durRange("horizon", s.Horizon, day, 365*day),
-		durRange("move_notice", s.MoveNotice, 0, 30*day),
+		durRange("move_notice", s.MoveNoticeOrMin(), 0, 30*day),
 		inRange("max_moves", s.MaxMoves, 0, 5),
 		inRange("confirms_per_address_day", s.ConfirmsPerAddressDay, 1, 10),
 		inRange("future_bookings_per_address", s.FutureBookingsPerAddress, 1, 20),
@@ -167,7 +177,7 @@ func (s *Settings) checkRanges(m *Main) error {
 			return e
 		}
 	}
-	for _, d := range []Duration{s.SlotLength, s.Buffer, s.MinNotice, s.Horizon, s.MoveNotice, s.KeepEvents} {
+	for _, d := range []Duration{s.SlotLength, s.Buffer, s.MinNotice, s.Horizon, s.MoveNoticeOrMin(), s.KeepEvents} {
 		if d.D()%time.Minute != 0 {
 			return errors.New("durations must be whole minutes")
 		}
@@ -198,6 +208,44 @@ func (s *Settings) checkRanges(m *Main) error {
 		if err := checkVideoTemplate(s.VideoURLTemplate, m.VideoHosts); err != nil {
 			return fmt.Errorf("video_url_template: %w", err)
 		}
+	}
+	return s.checkTexts(false)
+}
+
+// checkTexts checks the text and address fields. With required, the ones a
+// tenant must have are required; otherwise only the ones that are set are
+// checked.
+func (s *Settings) checkTexts(required bool) error {
+	for _, t := range []struct {
+		name, v string
+		req     bool
+	}{{"display_name", s.DisplayName, true}, {"title", s.Title, true}, {"privacy_host", s.PrivacyHost, false}} {
+		if t.v == "" && !(required && t.req) {
+			continue
+		}
+		if err := fields.Text(t.v, textMax); err != nil {
+			return fmt.Errorf("%s: %v", t.name, err)
+		}
+	}
+	for _, a := range []struct {
+		name, v string
+		req     bool
+	}{{"notice_address", s.NoticeAddress, true}, {"reply_to", s.ReplyTo, false}} {
+		if a.v == "" && !(required && a.req) {
+			continue
+		}
+		if err := fields.Address(a.v); err != nil {
+			return fmt.Errorf("%s: %v", a.name, err)
+		}
+	}
+	if s.TimeZone == "" && !required {
+		return nil
+	}
+	if s.TimeZone == "" || s.TimeZone == "Local" || !strings.Contains(s.TimeZone, "/") && s.TimeZone != "UTC" {
+		return errors.New("time_zone: want an IANA zone such as Europe/Berlin")
+	}
+	if _, err := time.LoadLocation(s.TimeZone); err != nil {
+		return errors.New("time_zone: unknown zone")
 	}
 	return nil
 }
@@ -231,29 +279,8 @@ func (s *Settings) check(m *Main, tenants int) error {
 	if err := s.checkRanges(m); err != nil {
 		return err
 	}
-	for _, t := range []struct{ name, v string }{{"display_name", s.DisplayName}, {"title", s.Title}} {
-		if err := fields.Text(t.v, textMax); err != nil {
-			return fmt.Errorf("%s: %v", t.name, err)
-		}
-	}
-	if s.PrivacyHost != "" {
-		if err := fields.Text(s.PrivacyHost, textMax); err != nil {
-			return fmt.Errorf("privacy_host: %v", err)
-		}
-	}
-	if err := fields.Address(s.NoticeAddress); err != nil {
-		return fmt.Errorf("notice_address: %v", err)
-	}
-	if s.ReplyTo != "" {
-		if err := fields.Address(s.ReplyTo); err != nil {
-			return fmt.Errorf("reply_to: %v", err)
-		}
-	}
-	if s.TimeZone == "" || s.TimeZone == "Local" || !strings.Contains(s.TimeZone, "/") && s.TimeZone != "UTC" {
-		return errors.New("time_zone: want an IANA zone such as Europe/Berlin")
-	}
-	if _, err := time.LoadLocation(s.TimeZone); err != nil {
-		return errors.New("time_zone: unknown zone")
+	if err := s.checkTexts(true); err != nil {
+		return err
 	}
 	if tenants >= 4 {
 		if s.MailsDay > m.Mail.TotalDay/4 {

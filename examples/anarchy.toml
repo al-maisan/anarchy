@@ -61,7 +61,7 @@ slot_length = "30m"                          # 10m..240m
 buffer = "10m"                               # 0m..120m
 min_notice = "12h"                           # 0m..30d
 horizon = "21d"                              # 1d..365d
-move_notice = "0m"                           # 0 = same as min_notice
+# move_notice = "12h"                        # notice for moving; unset = min_notice
 keep_events = "30d"                          # booking events after the slot: 0d (keep) or 1d..365d
 max_moves = 2                                # guest moves per booking, 0..5
 confirms_per_address_day = 3                 # 1..10

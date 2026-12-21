@@ -120,6 +120,14 @@ func TestParseMain(t *testing.T) {
 		"default over global":    `=>[defaults]` + "\n" + `confirms_per_address_day = 7`,
 		"default confirm>total":  `=>[defaults]` + "\n" + `confirm_mails_day = 13`,
 		"default language":       `=>[defaults]` + "\n" + `language = "de"`,
+		"default zone":           `=>[defaults]` + "\n" + `time_zone = "Mars/Olympus"`,
+		"default reply to":       `=>[defaults]` + "\n" + `reply_to = "x"`,
+		"default notice":         `=>[defaults]` + "\n" + `notice_address = "A <a@example.org>"`,
+		"default title":          `=>[defaults]` + "\n" + `title = "a\nb"`,
+		"default video":          `=>[defaults]` + "\n" + `video_url_template = "https://other.example.org/{room}"`,
+		"key case":               `public_host = "book.example.org"=>Public_Host = "book.example.org"`,
+		"table case":             `[smtp]=>[SMTP]`,
+		"default key case":       `=>[defaults]` + "\n" + `Slot_Length = "30m"`,
 		"not toml":               `=>[smtp`,
 	} {
 		if _, err := ParseMain([]byte(edit(baseMain, e))); err == nil {
@@ -171,6 +179,9 @@ func TestTenantSettings(t *testing.T) {
 	}
 	for name, e := range map[string]string{
 		"unknown key":         `=>colour = "red"`,
+		"key case":            `=>Slot_Length = "30m"`,
+		"key case duplicate":  `=>slot_length = "30m"` + "\n" + `SLOT_LENGTH = "240m"`,
+		"window key case":     `mon = [=>Mon = [`,
 		"operator key":        `=>state_quota = 100`,
 		"no display name":     `display_name = "Anna"=>`,
 		"long title":          `title = "Book a call with Anna"=>title = "` + strings.Repeat("x", 61) + `"`,
@@ -229,6 +240,32 @@ thu = ["00:00-24:00"]
 fri = ["00:00-24:00"]
 sat = ["00:00-24:00"]
 sun = ["00:00-24:00"]`
+
+// Operator defaults for tenant texts are checked and inherited; move_notice
+// unset means the minimum notice, an explicit 0 stays 0.
+func TestDefaultsAndMoveNotice(t *testing.T) {
+	m, err := ParseMain([]byte(edit(baseMain, `=>[defaults]`+"\n"+`time_zone = "Europe/Vienna"`+"\n"+`reply_to = "office@example.org"`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := m.Defaults
+	if err := decode([]byte(strings.Replace(baseTenant, `time_zone = "Europe/Berlin"`, "", 1)), &s); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.check(m, 1); err != nil || s.TimeZone != "Europe/Vienna" || s.ReplyTo != "office@example.org" {
+		t.Fatalf("inherited defaults: %v %q %q", err, s.TimeZone, s.ReplyTo)
+	}
+	if got := s.MoveNoticeOrMin().D(); got != 12*time.Hour {
+		t.Errorf("unset move_notice = %v, want the minimum notice", got)
+	}
+	s = m.Defaults
+	if err := decode([]byte(edit(baseTenant, `=>move_notice = "0m"`)), &s); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.MoveNoticeOrMin().D(); got != 0 {
+		t.Errorf("explicit move_notice 0m = %v, want 0", got)
+	}
+}
 
 // 10-minute slots all day for 365 days (52,560 slots) are refused, for the
 // slot size (design 3.20).

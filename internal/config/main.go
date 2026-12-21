@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -151,7 +152,9 @@ func readFile(path string) ([]byte, error) {
 }
 
 // decode parses TOML onto v (which holds the defaults) and refuses keys
-// that v does not know.
+// that v does not know. The library matches keys without case when there
+// is no exact match ("Slot_Length" would set slot_length), so every key in
+// the file must also be exactly a known one.
 func decode(b []byte, v any) error {
 	md, err := toml.NewDecoder(bytes.NewReader(b)).Decode(v)
 	if err != nil {
@@ -160,7 +163,34 @@ func decode(b []byte, v any) error {
 	if u := md.Undecoded(); len(u) > 0 {
 		return fmt.Errorf("unknown key %q", u[0].String())
 	}
+	known := map[string]bool{}
+	tomlKeys(reflect.TypeOf(v).Elem(), "", known)
+	for _, k := range md.Keys() {
+		if !known[k.String()] {
+			return fmt.Errorf("unknown key %q (keys are lower case)", k.String())
+		}
+	}
 	return nil
+}
+
+// tomlKeys adds the dotted key of every field of t (and of its nested
+// tables) to known.
+func tomlKeys(t reflect.Type, prefix string, known map[string]bool) {
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		name := strings.Split(f.Tag.Get("toml"), ",")[0]
+		if name == "" || name == "-" {
+			continue
+		}
+		known[prefix+name] = true
+		ft := f.Type
+		if ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		if ft.Kind() == reflect.Struct && ft != reflect.TypeOf(Duration(0)) {
+			tomlKeys(ft, prefix+name+".", known)
+		}
+	}
 }
 
 // LoadMain reads and checks the main config.
