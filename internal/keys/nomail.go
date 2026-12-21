@@ -57,17 +57,29 @@ func (n *NoMail) Token(addr string) string {
 	return h + "." + b64.EncodeToString(n.sum(purposeToken, h))
 }
 
-// VerifyToken returns the list hash of a valid never-mail token.
-func (n *NoMail) VerifyToken(t string) (string, bool) {
+// NoMailTokenForm reports whether t has the form of a never-mail token:
+// 64 lower-case hex digits, a dot, 43 base64url characters. It checks no
+// MAC (anarchy-api has no key), only the form (design 3.4).
+func NoMailTokenForm(t string) bool {
 	h, m, ok := strings.Cut(t, ".")
 	if !ok || len(h) != 2*sha256.Size || strings.ToLower(h) != h {
-		return "", false
+		return false
 	}
 	if _, err := hex.DecodeString(h); err != nil {
+		return false
+	}
+	b, err := b64.Strict().DecodeString(m)
+	return err == nil && len(b) == sha256.Size
+}
+
+// VerifyToken returns the list hash of a valid never-mail token.
+func (n *NoMail) VerifyToken(t string) (string, bool) {
+	if !NoMailTokenForm(t) {
 		return "", false
 	}
-	got, err := b64.Strict().DecodeString(m)
-	if err != nil || !hmac.Equal(got, n.sum(purposeToken, h)) {
+	h, m, _ := strings.Cut(t, ".")
+	got, _ := b64.Strict().DecodeString(m)
+	if !hmac.Equal(got, n.sum(purposeToken, h)) {
 		return "", false
 	}
 	return h, true

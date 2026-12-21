@@ -16,9 +16,28 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
+// Allowed reports whether a character may appear in a text that ends up in
+// a mail, a calendar event or a page: an allowlist of letters, marks,
+// numbers, punctuation, symbols and the plain space separators (Unicode L,
+// M, N, P, S, Zs). Everything else is refused: control and format
+// characters (CR, LF, tab, BiDi, zero-width), line and paragraph
+// separators, private use, surrogates, noncharacters and unassigned code
+// points. Also refused: U+FFFD (what a broken encoding, such as a lone
+// surrogate escape in JSON, turns into), the characters Unicode lists as
+// invisible by default although they are letters or marks (the Hangul
+// fillers U+115F, U+1160, U+3164, U+FFA0, the combining grapheme joiner,
+// ...), and the blank braille pattern U+2800: they look like nothing or
+// like a space. The joiners ZWNJ and ZWJ (U+200C, U+200D) are format
+// characters and so refused too, also inside Persian or Indic names.
+func Allowed(r rune) bool {
+	return r != utf8.RuneError && r != 0x2800 && !unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r) &&
+		unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Zs)
+}
+
 // Text checks a short display text: valid UTF-8, at most max characters,
-// no control or format characters (Cc, Cf: CR, LF, BiDi overrides, ...),
-// no leading or trailing space, not empty.
+// only Allowed characters, no "=?" (such texts reach mail headers, where an
+// RFC 2047 encoded-word would be decoded into other text), no leading or
+// trailing space, not empty.
 func Text(s string, max int) error {
 	if !utf8.ValidString(s) {
 		return errors.New("not valid UTF-8")
@@ -32,9 +51,12 @@ func Text(s string, max int) error {
 	if strings.TrimSpace(s) != s {
 		return errors.New("leading or trailing space")
 	}
+	if strings.Contains(s, "=?") {
+		return errors.New("encoded-word marker =?")
+	}
 	for _, r := range s {
-		if unicode.In(r, unicode.Cc, unicode.Cf) {
-			return errors.New("control or format character")
+		if !Allowed(r) {
+			return errors.New("character not allowed")
 		}
 	}
 	return nil

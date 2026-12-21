@@ -25,7 +25,8 @@ test-scripts:
 FUZZTIME ?= 10s
 fuzz:
 	for t in gate:FuzzParseCommit gate:FuzzParseTag gate:FuzzParseArmor gate:FuzzCheckSignaturePacket \
-		gate:FuzzScan config:FuzzParseMain keys:FuzzVerify keys:FuzzNoMailVerify; do \
+		gate:FuzzScan config:FuzzParseMain keys:FuzzVerify keys:FuzzNoMailVerify \
+		request:FuzzDecodeBook request:FuzzDecodeLink; do \
 		go test -run='^$$' -fuzz="^$${t#*:}$$" -fuzztime=$(FUZZTIME) ./internal/$${t%%:*}/ || exit 1; \
 	done
 
