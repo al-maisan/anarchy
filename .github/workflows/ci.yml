@@ -59,3 +59,5 @@ jobs:
       - run: scripts/check-pvr.sh "$REPO"
         env:
           REPO: ${{ github.repository }}
+          # Read-only (permissions above); avoids the anonymous rate limit.
+          GH_TOKEN: ${{ github.token }}
