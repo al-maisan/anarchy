@@ -1,9 +1,10 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Fails when a source file lacks the right SPDX line in its first 5 lines:
-# MIT under examples/, AGPL-3.0-or-later everywhere else. Vendored files
-# (web/vendor/) keep their own licence banners and are skipped.
+# Fails when a file lacks the right SPDX line in its first 5 lines: MIT
+# under examples/, AGPL-3.0-or-later everywhere else. Every file is checked
+# except the skip list below: prose, licence texts, Go module files, images,
+# test data and vendored files (web/vendor/ keeps its own licence banners).
 # Usage: check-spdx.sh [repo-dir]
 set -eu
 
@@ -15,9 +16,9 @@ git ls-files -z --cached --others --exclude-standard >"$list"
 
 while IFS= read -r f; do
 	case "$f" in
-	web/vendor/*) continue ;;
-	*.go | *.sh | *.js | *.css | *.html | Makefile | */Makefile) ;;
-	*) continue ;;
+	*.md | LICENSE | */LICENSE | go.mod | go.sum) continue ;;
+	*.svg | *.png | *.jpg | *.ico) continue ;;
+	testdata/* | */testdata/* | web/vendor/*) continue ;;
 	esac
 	[ -f "$f" ] || continue
 	case "$f" in
