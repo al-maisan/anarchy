@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package keys
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"strings"
+)
+
+// NoMail holds the never-mail key: a credential of its own, not derived
+// from the master keys and not rotated with them (design 3.3, 3.13). It has
+// four uses, each HMAC-SHA256(key, purpose || 0x00 || input) with its own
+// purpose string, so the four never give the same value for one input.
+type NoMail struct{ key []byte }
+
+// The four purposes of the never-mail key.
+const (
+	purposeToken     = "nomail-token"
+	purposeList      = "nomail-list"
+	purposeLabel     = "label"
+	purposeAddrCount = "addr-count"
+)
+
+// NewNoMail checks the key size.
+func NewNoMail(key []byte) (*NoMail, error) {
+	if len(key) != KeySize {
+		return nil, errors.New("never-mail key has the wrong size")
+	}
+	return &NoMail{key: append([]byte(nil), key...)}, nil
+}
+
+func (n *NoMail) sum(purpose, input string) []byte {
+	h := hmac.New(sha256.New, n.key)
+	h.Write([]byte(purpose))
+	h.Write([]byte{0})
+	h.Write([]byte(input))
+	return h.Sum(nil)
+}
+
+// ListHash is the entry of addr on the "never mail me again" list. addr is
+// the address as the caller normalises it for the list.
+func (n *NoMail) ListHash(addr string) string {
+	return hex.EncodeToString(n.sum(purposeList, addr))
+}
+
+// Token is the "never mail me again" link token of addr: "<list hash>.<MAC>"
+// (design 3.18). It holds no request ID, so it works after the request is
+// gone; core adds the verified list hash to the list without knowing addr.
+func (n *NoMail) Token(addr string) string {
+	h := n.ListHash(addr)
+	return h + "." + b64.EncodeToString(n.sum(purposeToken, h))
+}
+
+// VerifyToken returns the list hash of a valid never-mail token.
+func (n *NoMail) VerifyToken(t string) (string, bool) {
+	h, m, ok := strings.Cut(t, ".")
+	if !ok || len(h) != 2*sha256.Size || strings.ToLower(h) != h {
+		return "", false
+	}
+	if _, err := hex.DecodeString(h); err != nil {
+		return "", false
+	}
+	got, err := b64.Strict().DecodeString(m)
+	if err != nil || !hmac.Equal(got, n.sum(purposeToken, h)) {
+		return "", false
+	}
+	return h, true
+}
+
+// Label is the opaque name of a tenant in the status file, alerts and the
+// summary: "t-" and 8 hex digits (design 3.14).
+func (n *NoMail) Label(tenant string) string {
+	return "t-" + hex.EncodeToString(n.sum(purposeLabel, tenant))[:8]
+}
+
+// AddrCountKey is the key of addr in the service-wide per-address counter
+// (design 3.18).
+func (n *NoMail) AddrCountKey(addr string) string {
+	return hex.EncodeToString(n.sum(purposeAddrCount, addr))
+}
