@@ -15,9 +15,9 @@ func testConfig(t *testing.T, override map[string]string) (string, *Config, erro
 	t.Helper()
 	dir := t.TempDir()
 	files := map[string]string{
-		"private-words": "# test\n\nsecret[- ]?word\nschlüssel\n",
+		"private-words": "# test\n\nsecret[- ]?word\nschlüssel\nnfd-pa\u0301ttern\n",
 		"identity":      "Quill Zephyrson <qz@example.org>\nHelper Bot <bot@example.org>\n",
-		"signing-key":   "0123456789abcdef0123456789abcdef01234567\n",
+		"signing-key":   "1111111111111111111111111111111111111111\n",
 		"module":        "github.com/example-acct/proj\n",
 	}
 	for k, v := range override {
@@ -45,7 +45,7 @@ func mustConfig(t *testing.T) *Config {
 
 func TestLoad(t *testing.T) {
 	c := mustConfig(t)
-	if c.Name != "Quill Zephyrson" || c.Key != "0123456789ABCDEF0123456789ABCDEF01234567" || c.Module != "github.com/example-acct/proj" {
+	if c.Name != "Quill Zephyrson" || c.Key != "1111111111111111111111111111111111111111" || c.Module != "github.com/example-acct/proj" {
 		t.Fatalf("got %+v", c)
 	}
 	if strings.Join(c.Fixed, ",") != "example-acct,quill,zephyrson,qz@example.org" {
@@ -102,16 +102,20 @@ func TestScan(t *testing.T) {
 		"schlu\u0308ssel":                                true,
 		"der SCHLÜSSEL":                                  true,
 		"\xffsecretword":                                 true,
-		"Zephyrson":                                      true,
-		"mail qz@example.org":                            true,
-		"github.com/example-acct/other":                  true,
-		"github.com/example-acct/proj/internal/x":        false,
-		"github.com/example-acct/proj secretword":        true,
-		"Copyright (C) 2026 Quill Zephyrson":             false,
-		"Copyright (C) 2026-2027 Quill Zephyrson":        false,
-		"Copyright (C) 2026 Quill":                       true,
-		"Quill: Copyright (C) 2026 Quill Zephyrson":      true,
-		"Copyright (C) 2026 Quill Zephyrson secretword":  true,
+		"der SCHL\xdcSSEL":                               true,
+		"\x00d\x00e\x00r\x00 \x00S\x00C\x00H\x00L\x00\xdc\x00S\x00S\x00E\x00L": true,
+		"d\x00e\x00r\x00 \x00S\x00C\x00H\x00L\x00\xdc\x00S\x00S\x00E\x00L\x00": true,
+		"nfd-p\u00e1ttern":                              true,
+		"Zephyrson":                                     true,
+		"mail qz@example.org":                           true,
+		"github.com/example-acct/other":                 true,
+		"github.com/example-acct/proj/internal/x":       false,
+		"github.com/example-acct/proj secretword":       true,
+		"Copyright (C) 2026 Quill Zephyrson":            false,
+		"Copyright (C) 2026-2027 Quill Zephyrson":       false,
+		"Copyright (C) 2026 Quill":                      true,
+		"Quill: Copyright (C) 2026 Quill Zephyrson":     true,
+		"Copyright (C) 2026 Quill Zephyrson secretword": true,
 	} {
 		if got := len(c.Scan("t", in)) > 0; got != want {
 			t.Errorf("Scan(%q) = %v, want %v", in, got, want)
@@ -320,15 +324,28 @@ func TestGhText(t *testing.T) {
 		"missing file":  {[]string{"pr", "create", "-t", "T", "-F", body + ".none"}, false, ""},
 		"flag no file":  {[]string{"pr", "create", "-t", "T", "-F"}, false, ""},
 		"other command": {[]string{"release", "create", "v1"}, false, ""},
+		"grouped dF":    {[]string{"pr", "create", "--fill", "-dF", body}, true, "from file"},
+		"grouped dFx":   {[]string{"pr", "create", "--fill", "-dF" + body}, true, "from file"},
+		"grouped dF=x":  {[]string{"pr", "create", "--fill", "-dF=" + body}, true, "from file"},
+		"grouped db":    {[]string{"pr", "create", "-t", "T", "-db", "B"}, true, "B"},
+		"te is a title": {[]string{"pr", "create", "-te", "-b", "B"}, true, ""},
+		"grouped dw":    {[]string{"pr", "create", "-t", "T", "-b", "B", "-dw"}, false, ""},
+		"dangling -dF":  {[]string{"pr", "create", "-t", "T", "-dF"}, false, ""},
 	} {
 		text, _, err := GhText(tc.args, strings.NewReader(""), dir)
 		if (err == nil) != tc.ok || !strings.Contains(text, tc.has) {
 			t.Errorf("%s: err=%v text=%q", name, err, text)
 		}
 	}
-	text, args, err := GhText([]string{"pr", "create", "-t", "T", "--body-file", "-"}, strings.NewReader("stdin text"), dir)
-	if err != nil || !strings.Contains(text, "stdin text") || args[len(args)-1] != filepath.Join(dir, "body") {
-		t.Fatalf("stdin: %v %q %v", err, text, args)
+	for in, want := range map[string]string{"-": "", "--body-file=-": "--body-file=", "-dF-": "-dF", "-F=-": "-F="} {
+		a := []string{"pr", "create", "-t", "T", in}
+		if in == "-" {
+			a = []string{"pr", "create", "-t", "T", "--body-file", "-"}
+		}
+		text, args, err := GhText(a, strings.NewReader("stdin text"), dir)
+		if err != nil || !strings.Contains(text, "stdin text") || args[len(args)-1] != want+filepath.Join(dir, "body") {
+			t.Errorf("stdin %s: %v %q %v", in, err, text, args)
+		}
 	}
 }
 

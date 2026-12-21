@@ -104,7 +104,8 @@ func Load(dir string) (*Config, error) {
 		if t := strings.TrimSpace(l); t == "" || strings.HasPrefix(t, "#") {
 			continue
 		}
-		re, err := regexp.Compile("(?i)" + l)
+		// Normalized like the text, so a pattern saved in NFD still matches.
+		re, err := regexp.Compile("(?i)" + Normalize(l))
 		if err != nil {
 			return nil, fmt.Errorf("private-words line %d: invalid pattern", i+1)
 		}

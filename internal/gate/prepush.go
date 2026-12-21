@@ -200,17 +200,18 @@ func (p *PrePush) checkCommit(id string) error {
 	if _, err := git("rev-parse", "-q", "--verify", parent); err != nil {
 		parent = "" // root commit
 	}
-	var names, diff string
-	if parent != "" {
-		names, err = git("diff", "-z", "--name-only", "--diff-filter=d", "-M", parent, id)
-		if err == nil {
-			diff, err = git("diff", "--no-color", "--no-ext-diff", "--no-textconv", "-a", "-M", "--unified=0", parent, id)
-		}
-	} else {
-		names, err = git("diff-tree", "-z", "--root", "--no-commit-id", "--name-only", "-r", id)
-		if err == nil {
-			diff, err = git("show", "--no-color", "--no-ext-diff", "--no-textconv", "-a", "--format=", "--unified=0", "--root", id)
-		}
+	// Plumbing (diff-tree) with every option explicit, so no diff.* setting
+	// of the user (ignoreSubmodules, noprefix, external, ...) changes what
+	// is seen; submodule (gitlink) entries are included.
+	trees := []string{parent, id}
+	if parent == "" {
+		trees = []string{"--root", id}
+	}
+	opts := []string{"diff-tree", "-r", "--no-commit-id", "-M", "--ignore-submodules=none", "--no-ext-diff", "--no-textconv"}
+	names, err := git(append(append(opts, "-z", "--name-only", "--diff-filter=d"), trees...)...)
+	var diff string
+	if err == nil {
+		diff, err = git(append(append(opts, "-p", "-a", "--no-color", "--unified=0", "--src-prefix=a/", "--dst-prefix=b/"), trees...)...)
 	}
 	if err != nil {
 		return err

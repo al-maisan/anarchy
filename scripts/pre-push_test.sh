@@ -154,6 +154,17 @@ try mongolian-vs block add a.txt "$(printf 'secret\341\240\216word')"
 try cgj-inside block add a.txt "$(printf 'secret\315\217word')"
 try fullwidth block add a.txt "$(printf '\357\275\223\357\275\205\357\275\203\357\275\222\357\275\205\357\275\224word')"
 try nfd-word block add a.txt "$(printf 'schlu\314\210ssel')"
+# The user's diff settings must not hide anything.
+gitlink() {
+	git config diff.ignoreSubmodules all
+	git update-index --add --cacheinfo "160000,$(git rev-parse main),secretword-sub"
+	git commit -q -m "change"
+}
+try submodule-name-with-ignore-submodules block gitlink
+git config --unset diff.ignoreSubmodules
+noprefix() { git config diff.noprefix true && add a.txt "secretword"; }
+try word-with-diff-noprefix block noprefix
+git config --unset diff.noprefix
 wrong_author() { add a.txt "hello" --author "$name <wrong@example.org>"; }
 try wrong-author block wrong_author
 wrong_committer() { GIT_COMMITTER_EMAIL=wrong@example.org add a.txt "hello"; }

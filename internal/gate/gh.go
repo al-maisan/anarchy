@@ -41,22 +41,48 @@ func GhText(args []string, stdin io.Reader, tmpDir string) (string, []string, er
 			file, fileArg = args[i], i
 		case strings.HasPrefix(a, "--body-file="):
 			file, fileArg = a[len("--body-file="):], i
-		case strings.HasPrefix(a, "-F=") || (strings.HasPrefix(a, "-F") && len(a) > 2):
-			file, fileArg = strings.TrimPrefix(strings.TrimPrefix(a, "-F"), "="), i
 		case len(a) > 1 && a[0] == '-' && a[1] != '-':
-			if !strings.ContainsRune(valueFlags, rune(a[1])) && strings.ContainsAny(a[1:], "ew") {
-				return "", nil, fmt.Errorf("%s is not allowed: the editor or the browser would skip the check", a)
+			// A group of short flags, read like pflag does: booleans until
+			// the first flag that takes a value; the rest of the argument
+			// (after an optional "=") or the next argument is that value.
+			for j := 1; j < len(a); j++ {
+				f := a[j]
+				if f == 'e' || f == 'w' {
+					return "", nil, fmt.Errorf("%s is not allowed: the editor or the browser would skip the check", a)
+				}
+				if !strings.ContainsRune(valueFlags, rune(f)) {
+					continue
+				}
+				val, valArg := strings.TrimPrefix(a[j+1:], "="), i
+				if j+1 == len(a) {
+					if i+1 == len(args) {
+						return "", nil, fmt.Errorf("-%c needs a value", f)
+					}
+					i++
+					val, valArg = args[i], i
+					if f != 'F' {
+						text.WriteString(val + "\n")
+					}
+				}
+				switch f {
+				case 'F':
+					file, fileArg = val, valArg
+					hasBody = true
+				case 'b':
+					hasBody = true
+				case 't':
+					hasTitle = true
+				}
+				break
 			}
 		}
 		if file == "" {
 			text.WriteString(a + "\n")
 		}
-		switch {
-		case a == "-t" || strings.HasPrefix(a, "-t") || name == "--title" || strings.HasPrefix(name, "--fill"):
+		if name == "--title" || strings.HasPrefix(name, "--fill") {
 			hasTitle = true
 		}
-		switch {
-		case a == "-b" || strings.HasPrefix(a, "-b") || name == "--body" || fileArg >= 0 || strings.HasPrefix(name, "--fill"):
+		if name == "--body" || fileArg >= 0 || strings.HasPrefix(name, "--fill") {
 			hasBody = true
 		}
 		if strings.HasPrefix(a, "-") && len(a) > 1 {
@@ -74,11 +100,8 @@ func GhText(args []string, stdin io.Reader, tmpDir string) (string, []string, er
 			if err := os.WriteFile(file, b, 0o600); err != nil {
 				return "", nil, err
 			}
-			if args[fileArg] == "-" {
-				args[fileArg] = file
-			} else {
-				args[fileArg] = "--body-file=" + file
-			}
+			// "-", "--body-file=-", "-F-", "-dF-": only the "-" is replaced.
+			args[fileArg] = strings.TrimSuffix(args[fileArg], "-") + file
 		}
 		b, err := os.ReadFile(file)
 		if err != nil {

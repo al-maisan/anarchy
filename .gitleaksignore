@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# False positive: a made-up test fingerprint in a test fixture (since replaced).
+c06c888d772a69366ae3af69ec617eb0be4774cf:internal/gate/gate_test.go:generic-api-key:20

@@ -5,6 +5,8 @@ package gate
 import (
 	"strings"
 	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -36,17 +38,54 @@ type Hit struct {
 // Scan returns the lines of text that hold a private word, the maintainer's
 // name parts or email, or the account. Two exceptions are removed first, as
 // exact strings: the module path and "Copyright (C) <year>[-<year>] <name>".
+// Text that is not valid UTF-8 is also read as Latin-1, and text with NUL
+// bytes also as UTF-16 (both byte orders, from both byte offsets: a line
+// cut out of UTF-16 text may start in the middle of a unit), so non-ASCII
+// words in those encodings are found too.
 func (c *Config) Scan(label, text string) []Hit {
 	var hits []Hit
-	for _, line := range strings.Split(text, "\n") {
-		n := Normalize(line)
-		n = strings.ReplaceAll(n, c.Module, "")
-		n = c.copyright.ReplaceAllString(n, "")
-		if c.matches(n) {
-			hits = append(hits, Hit{label, printable(line)})
+	seen := map[string]bool{}
+	for _, v := range decodings(text) {
+		for _, line := range strings.Split(v, "\n") {
+			n := Normalize(line)
+			n = strings.ReplaceAll(n, c.Module, "")
+			n = c.copyright.ReplaceAllString(n, "")
+			if p := printable(line); c.matches(n) && !seen[p] {
+				seen[p] = true
+				hits = append(hits, Hit{label, p})
+			}
 		}
 	}
 	return hits
+}
+
+// decodings returns text and the other readings of it described at Scan.
+func decodings(text string) []string {
+	out := []string{text}
+	if !utf8.ValidString(text) {
+		r := make([]rune, len(text))
+		for i := 0; i < len(text); i++ {
+			r[i] = rune(text[i])
+		}
+		out = append(out, string(r))
+	}
+	if strings.IndexByte(text, 0) >= 0 {
+		for start := 0; start < 2; start++ {
+			for _, le := range []bool{true, false} {
+				u := make([]uint16, 0, len(text)/2)
+				for i := start; i+1 < len(text); i += 2 {
+					a, b := uint16(text[i]), uint16(text[i+1])
+					if le {
+						u = append(u, a|b<<8)
+					} else {
+						u = append(u, a<<8|b)
+					}
+				}
+				out = append(out, string(utf16.Decode(u)))
+			}
+		}
+	}
+	return out
 }
 
 func (c *Config) matches(s string) bool {
