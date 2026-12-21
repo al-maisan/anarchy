@@ -1,0 +1,28 @@
+name: Bug
+description: Something does not work as documented.
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Do not include host names, domains, addresses, names of people, logs or
+        configuration of a real installation. Use example.org and synthetic data.
+        Security problems go to the Security tab, not here.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `anarchy version`.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce (synthetic data only)
+    validations:
+      required: true

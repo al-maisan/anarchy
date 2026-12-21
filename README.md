@@ -7,8 +7,25 @@ confirm by email, and the appointment lands in the host's calendar.
 Built for people who run their own server and want to offer calendars and
 booking pages to their circle, without tracking and without a big platform.
 
-**Status:** designed, not yet implemented. The design is in
-[`docs/design.md`](docs/design.md).
+**Status:** in development, not usable yet. The design is in
+[`docs/design.md`](docs/design.md); the work is tracked in the
+[v1 epic](https://github.com/al-maisan/anarchy/issues/2).
+
+## Build
+
+Needs Go 1.27 (the toolchain is pinned in `go.mod`).
+
+```sh
+make build && bin/anarchy version
+```
+
+`make test` runs vet, the unit tests and the script tests; `make spdx`
+checks the licence line of every source file.
+
+## Legal
+
+Each operator is responsible for their own instance. This project gives no
+legal advice.
 
 ## Security
 
@@ -19,5 +36,10 @@ Please report security problems privately through GitHub's
 
 GNU Affero General Public License, version 3 or (at your option) any later
 version (AGPL-3.0-or-later). See [`LICENSE`](LICENSE).
+
+The deployment examples in [`examples/`](examples/) are under the MIT
+licence (see [`examples/LICENSE`](examples/LICENSE)).
+
+Contributions: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 Copyright (C) 2026 Muharem Hrnjadovic

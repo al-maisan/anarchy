@@ -1,0 +1,15 @@
+name: Feature request
+description: Suggest a change. Please read docs/design.md (scope) first.
+labels: ["type/feature"]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Do not include host names, domains, addresses, names of people, logs or
+        configuration of a real installation.
+  - type: textarea
+    id: need
+    attributes:
+      label: What do you need, and why?
+    validations:
+      required: true
