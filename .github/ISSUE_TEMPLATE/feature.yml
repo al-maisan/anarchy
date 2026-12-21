@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
 name: Feature request
 description: Suggest a change. Please read docs/design.md (scope) first.
 labels: ["type/feature"]

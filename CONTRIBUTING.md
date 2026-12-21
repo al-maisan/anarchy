@@ -22,9 +22,10 @@ request can be merged for now**. Issues are welcome.
 
 ## Code rules
 
-- Licence: AGPL-3.0-or-later. Every source file starts with
-  `SPDX-License-Identifier: AGPL-3.0-or-later` (files under `examples/`:
-  `MIT`). `make spdx` checks this.
+- Licence: AGPL-3.0-or-later. Every file carries
+  `SPDX-License-Identifier: AGPL-3.0-or-later` in its first 5 lines (files
+  under `examples/`: `MIT`), except Markdown, licence texts, `go.mod`,
+  `go.sum`, images, test data and vendored files. `make spdx` checks this.
 - Go standard library first; a new dependency needs a written reason, a
   licence check and `govulncheck`.
 - Tests for all new behaviour: `make test`.
