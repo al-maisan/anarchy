@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+#
+# A tenant file (/etc/anarchy/tenants/<name>.toml, written by
+# `anarchyctl tenant set`). Values not set here come from [defaults] in the
+# main config. A file that does not fit only switches this page off.
+
+display_name = "Anna"                        # at most 60 characters
+title = "Book a call with Anna"              # at most 60 characters
+notice_address = "anna@example.org"          # gets the notice mails
+# reply_to = "office@example.org"            # default: the sender address
+time_zone = "Europe/Berlin"                  # an IANA zone
+# privacy_host = "Example Hosting"           # who hosts the page, for the privacy note
+# video_url_template = "https://meet.example.org/{room}"
+# slot_length = "45m"                        # any key of [defaults] can be set here
+
+[windows]                                    # weekly hours, HH:MM-HH:MM, no overlaps
+mon = ["09:00-12:00", "13:00-17:00"]
+wed = ["09:00-12:00"]

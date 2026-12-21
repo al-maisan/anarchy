@@ -1,0 +1,445 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package config
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/al-maisan/anarchy/internal/buildinfo"
+)
+
+const baseMain = `
+public_base_url = "https://book.example.org"
+public_host = "book.example.org"
+video_hosts = ["meet.example.org"]
+
+[radicale]
+url = "http://127.0.0.1:5232"
+users_file = "/etc/radicale/users"
+
+[smtp]
+host = "smtp.example.org"
+port = 465
+tls = "implicit"
+sender = "booking@example.org"
+message_id_domain = "example.org"
+
+[sync]
+address = "127.0.0.1:900"
+`
+
+// edit applies "old=>new" replacements. With an empty old it adds new:
+// top-level keys at the start (in TOML, keys after a [table] belong to that
+// table), a new [table] at the end.
+func edit(base string, edits ...string) string {
+	for _, e := range edits {
+		old, new, _ := strings.Cut(e, "=>")
+		switch {
+		case old == "" && strings.HasPrefix(new, "["):
+			base += "\n" + new + "\n"
+		case old == "":
+			base = new + "\n" + base
+		default:
+			base = strings.Replace(base, old, new, 1)
+		}
+	}
+	return base
+}
+
+func TestParseMain(t *testing.T) {
+	m, err := ParseMain([]byte(baseMain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Mail.TotalDay != 280 || m.Core.ConfirmLink.D() != 30*time.Minute || m.Defaults.SlotLength.D() != 30*time.Minute {
+		t.Fatalf("defaults not applied: %+v", m)
+	}
+	for _, ok := range []string{
+		`url = "http://127.0.0.1:5232"=>url = "https://cal.example.org"`,
+		`url = "http://127.0.0.1:5232"=>url = "http://localhost:5232"`,
+		`url = "http://127.0.0.1:5232"=>url = "http://[::1]:5232"`,
+		`tls = "implicit"=>tls = "starttls"`,
+		`=>trusted_proxy = true` + "\n" + `client_ip_header = "X-Real-IP"`,
+		`public_host = "book.example.org"=>public_host = "book.example.org"` + "\n" + `source_url = "https://git.example.org/anarchy"`,
+	} {
+		if _, err := ParseMain([]byte(edit(baseMain, ok))); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for name, e := range map[string]string{
+		"unknown key":            `=>colour = "blue"`,
+		"unknown section key":    `tls = "implicit"=>tls = "implicit"` + "\n" + `user = "x"`,
+		"tenant-only key global": `=>title = "x"`,
+		"base url http":          `https://book.example.org"=>http://book.example.org"`,
+		"base url path":          `https://book.example.org"=>https://book.example.org/x"`,
+		"base url port":          `https://book.example.org"=>https://book.example.org:8443"`,
+		"public host other":      `public_host = "book.example.org"=>public_host = "x.example.org"`,
+		"source url http":        `=>source_url = "http://git.example.org"`,
+		"proxy without header":   `=>trusted_proxy = true`,
+		"header without proxy":   `=>client_ip_header = "X-Real-IP"`,
+		"bad header name":        `=>trusted_proxy = true` + "\n" + `client_ip_header = "X Real"`,
+		"bad video host":         `video_hosts = ["meet.example.org"]=>video_hosts = ["Meet"]`,
+		"caldav http remote":     `url = "http://127.0.0.1:5232"=>url = "http://cal.example.org"`,
+		"caldav user info":       `url = "http://127.0.0.1:5232"=>url = "https://u:p@cal.example.org"`,
+		"users file relative":    `users_file = "/etc/radicale/users"=>users_file = "users"`,
+		"users file dotdot":      `users_file = "/etc/radicale/users"=>users_file = "/etc/../users"`,
+		"smtp host":              `host = "smtp.example.org"=>host = "smtp"`,
+		"smtp port":              `port = 465=>port = 0`,
+		"smtp tls":               `tls = "implicit"=>tls = "none"`,
+		"sender not bare":        `sender = "booking@example.org"=>sender = "B <booking@example.org>"`,
+		"message id domain":      `message_id_domain = "example.org"=>message_id_domain = "localhost"`,
+		"sync address":           `address = "127.0.0.1:900"=>address = "api:900"`,
+		"sync port":              `address = "127.0.0.1:900"=>address = "127.0.0.1:0"`,
+		"total over relay":       `=>[mail]` + "\n" + `total_day = 301`,
+		"confirm over total":     `=>[mail]` + "\n" + `confirm_day = 281`,
+		"zero confirm":           `=>[mail]` + "\n" + `confirm_day = 0`,
+		"confirm link short":     `=>[core]` + "\n" + `confirm_link = "9m"`,
+		"confirm link long":      `=>[core]` + "\n" + `confirm_link = "121m"`,
+		"refresh":                `=>[core]` + "\n" + `slot_refresh = "11m"`,
+		"pause short":            `=>[core]` + "\n" + `run_pause = "9s"`,
+		"pause long":             `=>[core]` + "\n" + `run_pause = "31s"`,
+		"quota low":              `=>[core]` + "\n" + `state_quota = 49`,
+		"quota high":             `=>[core]` + "\n" + `state_quota = 2001`,
+		"bad duration":           `=>[core]` + "\n" + `confirm_link = "30 minutes"`,
+		"overflowing duration":   `=>[retention]` + "\n" + `requests = "999999d"`,
+		"base url bare query":    `https://book.example.org"=>https://book.example.org?"`,
+		"base url bare fragment": `https://book.example.org"=>https://book.example.org#"`,
+		"caldav bare query":      `url = "http://127.0.0.1:5232"=>url = "https://cal.example.org/?"`,
+		"keep requests":          `=>[retention]` + "\n" + `requests = "91d"`,
+		"keep unconfirmed":       `=>[retention]` + "\n" + `unconfirmed = "0d"`,
+		"alert zero":             `=>[alerts]` + "\n" + `caldav_down_runs = 0`,
+		"alert percent":          `=>[alerts]` + "\n" + `budget_percent = 101`,
+		"disk resolve":           `=>[alerts]` + "\n" + `disk_resolve_percent = 80`,
+		"default slot":           `=>[defaults]` + "\n" + `slot_length = "5m"`,
+		"default over global":    `=>[defaults]` + "\n" + `confirms_per_address_day = 7`,
+		"default confirm>total":  `=>[defaults]` + "\n" + `confirm_mails_day = 13`,
+		"default language":       `=>[defaults]` + "\n" + `language = "de"`,
+		"not toml":               `=>[smtp`,
+	} {
+		if _, err := ParseMain([]byte(edit(baseMain, e))); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+const baseTenant = `
+display_name = "Anna"
+title = "Book a call with Anna"
+notice_address = "anna@example.org"
+time_zone = "Europe/Berlin"
+
+[windows]
+mon = ["09:00-12:00", "13:00-17:00"]
+`
+
+func checkTenant(t *testing.T, m *Main, toml string, tenants int) error {
+	t.Helper()
+	s := m.Defaults
+	s.Windows = Windows{}
+	if err := decode([]byte(toml), &s); err != nil {
+		return err
+	}
+	return s.check(m, tenants)
+}
+
+func TestTenantSettings(t *testing.T) {
+	m, err := ParseMain([]byte(baseMain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkTenant(t, m, baseTenant, 1); err != nil {
+		t.Fatal(err)
+	}
+	for _, ok := range []string{
+		`=>reply_to = "office@example.org"`,
+		`=>video_url_template = "https://meet.example.org/{room}"`,
+		`=>keep_events = "0d"`,
+		`=>max_moves = 0`,
+		`=>privacy_host = "Example Hosting"`,
+		`time_zone = "Europe/Berlin"=>time_zone = "UTC"`,
+		`mon = ["09:00-12:00", "13:00-17:00"]=>mon = ["00:00-24:00"]`,
+	} {
+		if err := checkTenant(t, m, edit(baseTenant, ok), 1); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for name, e := range map[string]string{
+		"unknown key":         `=>colour = "red"`,
+		"operator key":        `=>state_quota = 100`,
+		"no display name":     `display_name = "Anna"=>`,
+		"long title":          `title = "Book a call with Anna"=>title = "` + strings.Repeat("x", 61) + `"`,
+		"title newline":       `title = "Book a call with Anna"=>title = "a\nb"`,
+		"title bidi":          `title = "Book a call with Anna"=>title = "a\u202eb"`,
+		"notice not bare":     `notice_address = "anna@example.org"=>notice_address = "Anna <anna@example.org>"`,
+		"reply to bad":        `=>reply_to = "x"`,
+		"privacy long":        `=>privacy_host = "` + strings.Repeat("x", 61) + `"`,
+		"zone missing":        `time_zone = "Europe/Berlin"=>`,
+		"zone local":          `time_zone = "Europe/Berlin"=>time_zone = "Local"`,
+		"zone unknown":        `time_zone = "Europe/Berlin"=>time_zone = "Mars/Olympus"`,
+		"zone abbrev":         `time_zone = "Europe/Berlin"=>time_zone = "CET"`,
+		"window format":       `"09:00-12:00"=>"9:00-12:00"`,
+		"window backwards":    `"09:00-12:00"=>"12:00-09:00"`,
+		"window empty":        `"09:00-12:00"=>"09:00-09:00"`,
+		"window overlap":      `"13:00-17:00"=>"11:00-17:00"`,
+		"window 24 start":     `"09:00-12:00"=>"24:00-24:00"`,
+		"slot short":          `=>slot_length = "9m"`,
+		"slot long":           `=>slot_length = "241m"`,
+		"buffer":              `=>buffer = "121m"`,
+		"notice":              `=>min_notice = "31d"`,
+		"horizon short":       `=>horizon = "0d"`,
+		"horizon long":        `=>horizon = "366d"`,
+		"horizon hours":       `=>horizon = "36h"`,
+		"move notice":         `=>move_notice = "31d"`,
+		"seconds":             `=>buffer = "90s"`,
+		"keep events":         `=>keep_events = "366d"`,
+		"keep events hours":   `=>keep_events = "36h"`,
+		"max moves":           `=>max_moves = 6`,
+		"per address":         `=>confirms_per_address_day = 11`,
+		"future bookings":     `=>future_bookings_per_address = 21`,
+		"share low":           `=>booking_share_percent = 9`,
+		"share high":          `=>booking_share_percent = 101`,
+		"per day":             `=>bookings_per_day = 0`,
+		"per week":            `=>bookings_per_week = 0`,
+		"confirm over total":  `=>confirm_mails_day = 13`,
+		"video host":          `=>video_url_template = "https://other.example.org/{room}"`,
+		"video http":          `=>video_url_template = "http://meet.example.org/{room}"`,
+		"video two rooms":     `=>video_url_template = "https://meet.example.org/{room}/{room}"`,
+		"video no room":       `=>video_url_template = "https://meet.example.org/fixed"`,
+		"video room in host":  `=>video_url_template = "https://{room}.meet.example.org/"`,
+		"video room in query": `=>video_url_template = "https://meet.example.org/x?r={room}"`,
+		"video fragment":      `=>video_url_template = "https://meet.example.org/{room}#x"`,
+		"video port":          `=>video_url_template = "https://meet.example.org:8443/{room}"`,
+		"video user":          `=>video_url_template = "https://u@meet.example.org/{room}"`,
+	} {
+		if err := checkTenant(t, m, edit(baseTenant, e), 1); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+const allDays = `tue = ["00:00-24:00"]
+wed = ["00:00-24:00"]
+thu = ["00:00-24:00"]
+fri = ["00:00-24:00"]
+sat = ["00:00-24:00"]
+sun = ["00:00-24:00"]`
+
+// 10-minute slots all day for 365 days (52,560 slots) are refused, for the
+// slot size (design 3.20).
+func TestTenMinuteSlotsAllYear(t *testing.T) {
+	m, _ := ParseMain([]byte(baseMain))
+	tn := edit(baseTenant, `mon = ["09:00-12:00", "13:00-17:00"]=>mon = ["00:00-24:00"]`+"\n"+allDays,
+		"=>slot_length = \"10m\"\nhorizon = \"365d\"")
+	if err := checkTenant(t, m, tn, 1); err == nil || !strings.Contains(err.Error(), "public data") {
+		t.Fatalf("want a refusal for the slot size, got %v", err)
+	}
+}
+
+// The slot-size limit, just below and just above: 48 slots a day (10-minute
+// slots, 8 hours) over horizon+1 days; at most 10,240 slots fit.
+func TestSlotSizeLimit(t *testing.T) {
+	m, _ := ParseMain([]byte(baseMain))
+	week := strings.ReplaceAll(allDays, "00:00-24:00", "09:00-17:00")
+	tenant := func(h string) string {
+		return edit(baseTenant, `mon = ["09:00-12:00", "13:00-17:00"]=>mon = ["09:00-17:00"]`+"\n"+week,
+			"=>slot_length = \"10m\"\nhorizon = \""+h+"\"")
+	}
+	if err := checkTenant(t, m, tenant("212d"), 1); err != nil { // 48 × 213 = 10,224
+		t.Errorf("just below the limit: %v", err)
+	}
+	if err := checkTenant(t, m, tenant("213d"), 1); err == nil || !strings.Contains(err.Error(), "public data") { // 48 × 214 = 10,272
+		t.Errorf("just above the limit: want a refusal for the slot size, got %v", err)
+	}
+}
+
+// The quarter rule applies from 4 tenants on (design 3.18).
+func TestQuarterRule(t *testing.T) {
+	m, _ := ParseMain([]byte(baseMain)) // total 280, confirm 100
+	big := edit(baseTenant, "=>mails_day = 71\nconfirm_mails_day = 4")
+	if err := checkTenant(t, m, big, 3); err != nil {
+		t.Errorf("3 tenants: %v", err)
+	}
+	if err := checkTenant(t, m, big, 4); err == nil {
+		t.Error("4 tenants, total over a quarter: accepted")
+	}
+	if err := checkTenant(t, m, edit(baseTenant, "=>confirm_mails_day = 26\nmails_day = 70"), 4); err == nil {
+		t.Error("4 tenants, confirm over a quarter: accepted")
+	}
+	if err := checkTenant(t, m, edit(baseTenant, "=>confirm_mails_day = 25\nmails_day = 70"), 4); err != nil {
+		t.Errorf("4 tenants at a quarter: %v", err)
+	}
+}
+
+func TestLoadTenants(t *testing.T) {
+	m, _ := ParseMain([]byte(baseMain))
+	dir := t.TempDir()
+	write := func(n, s string) { os.WriteFile(filepath.Join(dir, n), []byte(s), 0o644) }
+	write("anna-k7q2x9.toml", baseTenant)
+	write("bob-a1b2c3.toml", edit(baseTenant, `=>slot_length = "5m"`))
+	write("Bad_Name.toml", baseTenant)
+	write("notes.txt", "ignored")
+	os.Symlink(filepath.Join(dir, "anna-k7q2x9.toml"), filepath.Join(dir, "link-abc123.toml"))
+	ts, err := LoadTenants(dir, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, tn := range ts {
+		got[tn.Name] = tn.Err == nil
+	}
+	want := map[string]bool{"anna-k7q2x9": true, "bob-a1b2c3": false, "Bad_Name": false, "link-abc123": false}
+	if len(got) != len(want) {
+		t.Fatalf("got %v", got)
+	}
+	for n, ok := range want {
+		if got[n] != ok {
+			t.Errorf("%s: ok=%v, want %v", n, got[n], ok)
+		}
+	}
+	if _, err := LoadTenants(filepath.Join(dir, "none"), m); err == nil {
+		t.Error("missing directory: no error")
+	}
+}
+
+func TestLoadMain(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "anarchy.toml")
+	os.WriteFile(p, []byte(baseMain), 0o600)
+	if _, err := LoadMain(p); err != nil {
+		t.Fatal(err)
+	}
+	os.Symlink(p, filepath.Join(dir, "link.toml"))
+	if _, err := LoadMain(filepath.Join(dir, "link.toml")); err == nil {
+		t.Error("symlink: loaded")
+	}
+	big := filepath.Join(dir, "big.toml")
+	os.WriteFile(big, append([]byte(baseMain), bytes.Repeat([]byte("# x\n"), maxFile/4)...), 0o600)
+	if _, err := LoadMain(big); err == nil {
+		t.Error("oversized file: loaded")
+	}
+	if _, err := LoadMain(filepath.Join(dir, "none.toml")); err == nil {
+		t.Error("missing file: loaded")
+	}
+}
+
+func credDir(t *testing.T, skip string, extra map[string]string) string {
+	return credDirSkip(t, []string{skip}, extra)
+}
+
+func credDirSkip(t *testing.T, skip []string, extra map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	k := strings.Repeat("k", keySize)
+	files := map[string]string{
+		"master.1": k, "master.3": k, "nomail.key": k, "sync.key": k,
+		"smtp.user": "booking\n", "smtp.password": "pw\n", "radicale_svc_anna-k7q2x9": "secret\n",
+	}
+	for n, v := range extra {
+		files[n] = v
+	}
+	for n, v := range files {
+		if !slices.Contains(skip, n) {
+			os.WriteFile(filepath.Join(dir, n), []byte(v), 0o400)
+		}
+	}
+	return dir
+}
+
+func TestCredentials(t *testing.T) {
+	c, err := LoadCoreCredentials(credDir(t, "", nil), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Current != 3 || len(c.Epochs()) != 2 || c.SMTPUser != "booking" || c.Service["anna-k7q2x9"] != "secret" {
+		t.Fatalf("got %+v", c)
+	}
+	k := strings.Repeat("k", keySize)
+	if _, err := LoadCoreCredentials(credDir(t, "", map[string]string{"master.4": k, "master.5": k}), true); err != nil {
+		t.Errorf("four keys during replace-all: %v", err)
+	}
+	for name, d := range map[string]string{
+		"no nomail":        credDir(t, "nomail.key", nil),
+		"no sync":          credDir(t, "sync.key", nil),
+		"no smtp password": credDir(t, "smtp.password", nil),
+		"short key":        credDir(t, "", map[string]string{"master.2": "short"}),
+		"empty key":        credDir(t, "", map[string]string{"sync.key": ""}),
+		"long key":         credDir(t, "", map[string]string{"nomail.key": k + "x"}),
+		"four keys":        credDir(t, "", map[string]string{"master.4": k, "master.5": k}),
+		"no master":        credDirSkip(t, []string{"master.1", "master.3"}, nil),
+		"empty master":     credDir(t, "", map[string]string{"master.3": ""}),
+		"symlink":          credLink(t),
+		"two lines":        credDir(t, "", map[string]string{"smtp.user": "a\nb\n"}),
+		"empty password":   credDir(t, "", map[string]string{"smtp.password": "\n"}),
+		"unknown file":     credDir(t, "", map[string]string{"api.token": "x"}),
+		"epoch zero":       credDir(t, "", map[string]string{"master.0": k}),
+	} {
+		if _, err := LoadCoreCredentials(d, false); err == nil {
+			t.Errorf("%s: loaded", name)
+		}
+	}
+	if _, err := LoadAPISyncKey(credDir(t, "", nil)); err != nil {
+		t.Errorf("api sync key: %v", err)
+	}
+	only := t.TempDir()
+	os.WriteFile(filepath.Join(only, "sync.key"), []byte(k), 0o400)
+	if _, err := LoadAPISyncKey(only); err != nil {
+		t.Errorf("api needs only sync.key: %v", err)
+	}
+}
+
+// credLink is a credential dir whose sync.key is a symlink.
+func credLink(t *testing.T) string {
+	dir := credDir(t, "sync.key", nil)
+	real := filepath.Join(t.TempDir(), "sync.key")
+	os.WriteFile(real, []byte(strings.Repeat("k", keySize)), 0o400)
+	os.Symlink(real, filepath.Join(dir, "sync.key"))
+	return dir
+}
+
+func TestSource(t *testing.T) {
+	m, _ := ParseMain([]byte(baseMain))
+	if s, err := m.Source(buildinfo.Info{Version: "v1", Commit: "abc"}); err != nil || s != upstream+"/tree/abc" {
+		t.Errorf("clean build: %q %v", s, err)
+	}
+	if _, err := m.Source(buildinfo.Info{Version: "v1", Commit: "abc", Modified: true}); err == nil {
+		t.Error("modified build without source_url: accepted")
+	}
+	if _, err := m.Source(buildinfo.Info{Version: "v1", Commit: "unknown", Modified: true}); err == nil {
+		t.Error("build without VCS info and without source_url: accepted")
+	}
+	m.SourceURL = "https://git.example.org/anarchy"
+	if s, err := m.Source(buildinfo.Info{Modified: true}); err != nil || s != m.SourceURL {
+		t.Errorf("modified build with source_url: %q %v", s, err)
+	}
+}
+
+// The shipped examples load and fit each other.
+func TestExamples(t *testing.T) {
+	m, err := LoadMain("../../examples/anarchy.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile("../../examples/tenant.example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkTenant(t, m, string(b), 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func FuzzParseMain(f *testing.F) {
+	f.Add([]byte(baseMain))
+	f.Add([]byte(edit(baseMain, `=>[defaults]`+"\n"+`slot_length = "10m"`)))
+	f.Fuzz(func(t *testing.T, b []byte) {
+		if m, err := ParseMain(b); err == nil && m.Mail.TotalDay > m.Mail.RelayQuotaDay {
+			t.Fatal("accepted a total above the relay quota")
+		}
+	})
+}

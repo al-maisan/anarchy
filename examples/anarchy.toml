@@ -1,0 +1,74 @@
+# SPDX-License-Identifier: MIT
+#
+# Main config of anarchy-core (/etc/anarchy/anarchy.toml, readable by the
+# anarchy-core user only). Every value is checked at start; a broken file
+# stops core. Keys not shown take the default given in the comment.
+# Durations: a number and s, m, h or d ("30m", "21d").
+
+public_base_url = "https://book.example.org"
+public_host = "book.example.org"            # must be the host of public_base_url
+# source_url = "https://git.example.org/anarchy"  # required for modified builds
+trusted_proxy = false                        # true: per-IP limits, needs client_ip_header
+# client_ip_header = "X-Real-IP"
+video_hosts = ["meet.example.org"]           # hosts allowed in video_url_template
+
+[radicale]
+url = "http://127.0.0.1:5232"                # https, or http to a loopback address
+users_file = "/etc/radicale/users"
+
+[smtp]
+host = "smtp.example.org"
+port = 465
+tls = "implicit"                             # or "starttls"; TLS is always required
+sender = "booking@example.org"               # also the ORGANIZER of every invite
+message_id_domain = "example.org"
+
+[sync]
+address = "127.0.0.1:900"                    # anarchy-api's sync listener
+
+[mail]
+confirm_day = 100                            # confirm mails, all tenants, per day
+total_day = 280                              # all mails, all tenants, per day (<= relay_quota_day)
+relay_quota_day = 300                        # what the relay allows per day
+confirms_per_address_day = 6                 # service-wide, per address
+
+[core]
+confirm_link = "30m"                         # 10m..120m
+slot_refresh = "5m"                          # 1m..10m
+run_pause = "30s"                            # 10s..30s
+state_quota = 150                            # request files per tenant, 50..2000
+
+[retention]
+requests = "30d"                             # request state after the slot, 1d..90d
+unconfirmed = "2d"                           # unconfirmed and expired requests, 1d..30d
+
+[alerts]
+core_stalled = "10m"
+api_unreachable_pulls = 5
+caldav_down_runs = 3
+smtp_down_mails = 3
+budget_percent = 80
+stuck_request = "30m"
+disk_percent = 80
+disk_resolve_percent = 70
+unusable_per_day = 20
+
+# Operator defaults for every tenant setting (see tenant.example.toml); a
+# tenant file overrides them within the same ranges. Weekly windows are
+# never inherited: a new tenant offers no slots until its hours are set.
+[defaults]
+slot_length = "30m"                          # 10m..240m
+buffer = "10m"                               # 0m..120m
+min_notice = "12h"                           # 0m..30d
+horizon = "21d"                              # 1d..365d
+move_notice = "0m"                           # 0 = same as min_notice
+keep_events = "30d"                          # booking events after the slot: 0d (keep) or 1d..365d
+max_moves = 2                                # guest moves per booking, 0..5
+confirms_per_address_day = 3                 # 1..10
+future_bookings_per_address = 2              # 1..20
+booking_share_percent = 50                   # share of the slots in the horizon, 10..100
+bookings_per_day = 10
+bookings_per_week = 30
+confirm_mails_day = 4                        # <= mails_day; from 4 tenants on <= confirm_day / 4
+mails_day = 12                               # from 4 tenants on <= total_day / 4
+language = "en"
