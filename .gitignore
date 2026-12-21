@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# build output
+/bin/
+/dist/
+
+# local config and credentials: never commit
+*.local.toml
+/credentials/
+*.key
+*.pem
+.env
+
+# local notes
+/ai/
