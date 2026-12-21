@@ -27,6 +27,10 @@ byte-identical), `make secrets` (gitleaks over the git history), `make go-versio
 (fails when a newer Go patch release of the pinned toolchain is out; CI
 runs it daily).
 
+GitHub turns off scheduled workflows in a public repo after 60 days
+without activity. Then the daily checks stop without a warning: turn the
+schedule back on in the Actions tab ("Enable workflow").
+
 ## Legal
 
 Each operator is responsible for their own instance. This project gives no

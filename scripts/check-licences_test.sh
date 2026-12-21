@@ -11,7 +11,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 failures=0
 
-# case_ <name> <licence file> <expected exit: 0|1>
+# case_ <name> <licence file> <expected exit: 0|1> [<text the output must hold>]
 case_() {
 	dir="$tmp/$1"
 	mkdir -p "$dir/app" "$dir/dep"
@@ -21,18 +21,22 @@ case_() {
 	printf 'module example.org/app\n\ngo 1.27\n\nrequire example.org/dep v0.0.0\n\nreplace example.org/dep => ../dep\n' >"$dir/app/go.mod"
 	printf 'package main\n\nimport "example.org/dep"\n\nfunc main() { _ = dep.X }\n' >"$dir/app/main.go"
 	got=0
-	"$root/scripts/check-licences.sh" "$dir/app" >/dev/null 2>&1 || got=$?
+	"$root/scripts/check-licences.sh" "$dir/app" >"$dir/out" 2>&1 || got=$?
 	[ "$got" -eq 0 ] || got=1
 	if [ "$got" -ne "$3" ]; then
 		printf 'FAIL %s: exit %s, want %s\n' "$1" "$got" "$3" >&2
+		failures=$((failures + 1))
+	elif [ $# -ge 4 ] && ! grep -qF -- "$4" "$dir/out"; then
+		# A failed download or a crash must not pass as a rejection.
+		printf 'FAIL %s: output lacks %s\n' "$1" "$4" >&2
 		failures=$((failures + 1))
 	fi
 }
 
 case_ allowed-mit "$root/examples/LICENSE" 0
-case_ forbidden-agpl "$root/LICENSE" 1
+case_ forbidden-agpl "$root/LICENSE" 1 "Not allowed license 'AGPL-3.0' found for library 'example.org/dep'"
 printf 'all rights reserved\n' >"$tmp/unknown-licence"
-case_ unknown "$tmp/unknown-licence" 1
+case_ unknown "$tmp/unknown-licence" 1 "Did not find license for library 'example.org/dep'"
 
 [ "$failures" -eq 0 ] || exit 1
 echo "check-licences: all tests passed"

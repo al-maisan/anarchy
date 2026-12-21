@@ -11,7 +11,8 @@ on:
   pull_request:
   # Daily, so a new advisory against the pinned toolchain, a newer Go patch
   # release or a switched-off private vulnerability reporting fails CI
-  # without a push.
+  # without a push. GitHub turns scheduled workflows off after 60 days
+  # without activity in a public repo; see README (CI).
   schedule:
     - cron: "17 4 * * *"
 
@@ -21,6 +22,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -43,6 +45,7 @@ jobs:
 
   secrets:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,6 +55,7 @@ jobs:
 
   vulnerability-reporting:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
