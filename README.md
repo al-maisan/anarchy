@@ -19,8 +19,17 @@ Needs Go 1.27 (the toolchain is pinned in `go.mod`).
 make build && bin/anarchy version
 ```
 
-`make test` runs vet, the unit tests and the script tests; `make spdx`
-checks the licence line of every source file.
+Checks (CI runs all of them): `make lint` (gofmt, vet, staticcheck,
+shellcheck), `make test`, `make test-scripts`, `make spdx` (licence line of
+every source file), `make licences` (licence allow-list of Go
+dependencies), `make vuln` (govulncheck), `make repro` (two builds must be
+byte-identical), `make secrets` (gitleaks over the git history), `make go-version`
+(fails when a newer Go patch release of the pinned toolchain is out; CI
+runs it daily).
+
+GitHub turns off scheduled workflows in a public repo after 60 days
+without activity. Then the daily checks stop without a warning: turn the
+schedule back on in the Actions tab ("Enable workflow").
 
 ## Legal
 
