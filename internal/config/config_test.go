@@ -148,8 +148,7 @@ mon = ["09:00-12:00", "13:00-17:00"]
 
 func checkTenant(t *testing.T, m *Main, toml string, tenants int) error {
 	t.Helper()
-	s := m.Defaults
-	s.Windows = Windows{}
+	s := m.Defaults.ForTenant()
 	if err := decode([]byte(toml), &s); err != nil {
 		return err
 	}
@@ -248,7 +247,7 @@ func TestDefaultsAndMoveNotice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := m.Defaults
+	s := m.Defaults.ForTenant()
 	if err := decode([]byte(strings.Replace(baseTenant, `time_zone = "Europe/Berlin"`, "", 1)), &s); err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +257,7 @@ func TestDefaultsAndMoveNotice(t *testing.T) {
 	if got := s.MoveNoticeOrMin().D(); got != 12*time.Hour {
 		t.Errorf("unset move_notice = %v, want the minimum notice", got)
 	}
-	s = m.Defaults
+	s = m.Defaults.ForTenant()
 	if err := decode([]byte(edit(baseTenant, `=>move_notice = "0m"`)), &s); err != nil {
 		t.Fatal(err)
 	}
@@ -341,6 +340,34 @@ func TestLoadTenants(t *testing.T) {
 	}
 	if _, err := LoadTenants(filepath.Join(dir, "none"), m); err == nil {
 		t.Error("missing directory: no error")
+	}
+}
+
+// One tenant's value never changes the defaults or another tenant.
+func TestTenantsShareNothing(t *testing.T) {
+	m, err := ParseMain([]byte(edit(baseMain, `=>[defaults]`+"\n"+`move_notice = "12h"`)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	os.WriteFile(filepath.Join(dir, "aaa-111111.toml"), []byte(edit(baseTenant, `=>move_notice = "1h"`)), 0o644)
+	os.WriteFile(filepath.Join(dir, "bbb-222222.toml"), []byte(baseTenant), 0o644)
+	ts, err := LoadTenants(dir, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]time.Duration{}
+	for _, tn := range ts {
+		if tn.Err != nil {
+			t.Fatalf("%s: %v", tn.Name, tn.Err)
+		}
+		got[tn.Name] = tn.Settings.MoveNoticeOrMin().D()
+	}
+	if got["aaa-111111"] != time.Hour || got["bbb-222222"] != 12*time.Hour || m.Defaults.MoveNoticeOrMin().D() != 12*time.Hour {
+		t.Errorf("got %v, defaults %v", got, m.Defaults.MoveNoticeOrMin().D())
+	}
+	if len(m.Defaults.Windows.Mon) != 0 {
+		t.Error("a tenant's windows reached the defaults")
 	}
 }
 

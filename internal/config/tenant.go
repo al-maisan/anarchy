@@ -144,6 +144,19 @@ func maxSlots(days [7][][2]int, slot time.Duration, horizon time.Duration) int {
 	return best + 2*60/int(slot.Minutes())
 }
 
+// ForTenant returns a copy of the operator defaults that a tenant file may
+// be decoded onto: nothing in it is shared with the defaults (the decoder
+// writes through pointers), and the windows are empty, since they are never
+// inherited (a new tenant offers no slots until its hours are set, 3.6).
+func (s Settings) ForTenant() Settings {
+	if s.MoveNotice != nil {
+		d := *s.MoveNotice
+		s.MoveNotice = &d
+	}
+	s.Windows = Windows{}
+	return s
+}
+
 // MoveNoticeOrMin is the notice for moving: move_notice, or the minimum
 // notice when it is not set (design 3.20).
 func (s *Settings) MoveNoticeOrMin() Duration {
@@ -319,10 +332,7 @@ func LoadTenants(dir string, m *Main) ([]Tenant, error) {
 	}
 	out := make([]Tenant, 0, len(names))
 	for _, n := range names {
-		t := Tenant{Name: n, Settings: m.Defaults}
-		// Windows are never inherited: a new tenant offers no slots until
-		// its own hours are set (design 3.6).
-		t.Settings.Windows = Windows{}
+		t := Tenant{Name: n, Settings: m.Defaults.ForTenant()}
 		switch b, err := readFile(filepath.Join(dir, n+".toml")); {
 		case !nameRe.MatchString(n):
 			t.Err = errors.New("file name is not a tenant name")
