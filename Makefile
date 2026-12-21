@@ -5,7 +5,7 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/al-maisan/anarchy/internal/buildinfo.version=$(VERSION)
 
-.PHONY: build test test-scripts lint vuln spdx licences repro secrets clean
+.PHONY: build test test-scripts lint vuln spdx licences repro secrets go-version clean
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/anarchy ./cmd/anarchy
@@ -17,6 +17,7 @@ test:
 test-scripts:
 	scripts/check-spdx_test.sh
 	scripts/check-licences_test.sh
+	scripts/go-version-check_test.sh
 
 lint:
 	test -z "$$(gofmt -l .)" || (gofmt -l . && exit 1)
@@ -39,6 +40,10 @@ repro:
 
 secrets:
 	scripts/secret-scan.sh
+
+# Fails when a newer Go patch release of the pinned toolchain is out.
+go-version:
+	scripts/go-version-check.sh
 
 clean:
 	rm -rf bin dist
