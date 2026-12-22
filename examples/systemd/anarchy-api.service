@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: MIT
+#
+# anarchy-api (design 3.4, 3.9): no network of its own, both listeners
+# handed over by the two socket units, no writable path, only sync.key.
+[Unit]
+Description=anarchy-api (public booking API and sync API)
+Documentation=https://github.com/al-maisan/anarchy/blob/main/docs/design.md
+Requires=anarchy-api.socket anarchy-sync.socket
+After=anarchy-api.socket anarchy-sync.socket
+# A boot loop ends in a failed unit (design 3.13).
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/anarchy api
+User=anarchy-api
+Group=anarchy-api
+Restart=always
+RestartSec=5
+Sockets=anarchy-api.socket anarchy-sync.socket
+LoadCredential=sync.key:/etc/anarchy/credentials/sync.key
+Environment=GOMEMLIMIT=256MiB
+
+# Sandbox (design 3.4); passed sockets still work without any address family.
+PrivateNetwork=yes
+RestrictAddressFamilies=none
+IPAddressDeny=any
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+UMask=0077
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+DevicePolicy=closed
+KeyringMode=private
+
+# Resource limits (design 3.11).
+MemoryMax=384M
+TasksMax=64
+CPUQuota=25%
+IOWeight=10
+LimitNOFILE=1024
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=200
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,48 @@
+#!/usr/sbin/nft -f
+# SPDX-License-Identifier: MIT
+#
+# anarchy's own table (design 3.9, 9). Its own table, so a load error
+# cannot remove the host's other tables; a packet must pass every table's
+# output chain, so the host's own rules must allow this traffic too.
+# Check before loading: nft -c -f anarchy.nft
+
+define core_uid  = 951            # anarchy-core (examples/sysusers.d)
+define sync_port = 900            # anarchy-sync.socket
+define caldav    = 127.0.0.1      # Radicale (loopback here)
+define caldav_port = 5232
+define smtp_port = 465            # the relay, implicit TLS
+define resolvers = { 192.0.2.53 } # fixed DNS resolvers (documentation address: set yours)
+
+table inet anarchy
+delete table inet anarchy
+
+table inet anarchy {
+	set private4 {
+		type ipv4_addr; flags interval
+		elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16,
+			     172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 }
+	}
+	set private6 {
+		type ipv6_addr; flags interval
+		elements = { ::/127, ::ffff:0:0/96, fc00::/7, fe80::/10, ff00::/8 }
+	}
+
+	chain output {
+		type filter hook output priority filter; policy accept;
+
+		# The sync port on loopback, for every local user (design 3.9):
+		# packets of open connections pass; new ones only from anarchy-core.
+		oifname "lo" tcp dport $sync_port ct state established,related accept
+		oifname "lo" tcp dport $sync_port ct state new meta skuid $core_uid accept
+		oifname "lo" tcp dport $sync_port drop
+
+		# anarchy-core's outbound traffic (design 3.12, 9).
+		meta skuid $core_uid ct state established,related accept
+		meta skuid $core_uid ip daddr $caldav tcp dport $caldav_port accept
+		meta skuid $core_uid ip daddr != @private4 tcp dport $smtp_port accept
+		meta skuid $core_uid ip6 daddr != @private6 tcp dport $smtp_port accept
+		meta skuid $core_uid ip daddr $resolvers udp dport 53 accept
+		meta skuid $core_uid ip daddr $resolvers tcp dport 53 accept
+		meta skuid $core_uid counter drop comment "anarchy-core: everything else"
+	}
+}

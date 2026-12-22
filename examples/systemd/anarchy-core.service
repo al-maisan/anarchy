@@ -1,0 +1,82 @@
+# SPDX-License-Identifier: MIT
+#
+# anarchy-core (design 3.5, 3.12, 3.16): a oneshot started by
+# anarchy-core.timer. The `anarchy core` subcommand comes with issue #12;
+# these settings follow the design. Its state lives on its own small
+# filesystem (var-lib-anarchy.mount).
+[Unit]
+Description=anarchy-core run
+Documentation=https://github.com/al-maisan/anarchy/blob/main/docs/design.md
+Wants=time-sync.target nftables.service
+After=time-sync.target network-online.target nftables.service
+Wants=network-online.target
+RequiresMountsFor=/var/lib/anarchy
+
+[Service]
+Type=oneshot
+# The outbound rules must be loaded (design 3.11); "+" runs the check
+# outside the sandbox, in the host's network namespace.
+ExecStartPre=+/usr/local/lib/anarchy/anarchy-check-rules
+ExecStart=/usr/local/bin/anarchy core
+User=anarchy-core
+Group=anarchy-core
+StateDirectory=anarchy
+StateDirectoryMode=0700
+# Any hang becomes a failure (design 3.12): stop at 70 s, kill 5 s later.
+TimeoutStartSec=70
+TimeoutStopSec=5
+Environment=GOMEMLIMIT=256MiB HOME=/var/lib/anarchy
+
+# Credentials (design 3.6): master keys and Radicale service passwords as
+# directories (one file per epoch / per Radicale user), the rest as files.
+LoadCredential=master:/etc/anarchy/credentials/master
+LoadCredential=radicale:/etc/anarchy/credentials/radicale
+LoadCredential=nomail.key:/etc/anarchy/credentials/nomail.key
+LoadCredential=sync.key:/etc/anarchy/credentials/sync.key
+LoadCredential=smtp.user:/etc/anarchy/credentials/smtp.user
+LoadCredential=smtp.password:/etc/anarchy/credentials/smtp.password
+
+# Sandbox (design 3.12). No AF_UNIX: pure-Go DNS and stdout logging need none.
+RestrictAddressFamilies=AF_INET AF_INET6
+ReadOnlyPaths=/etc/anarchy
+# The one place outside its state core writes: status.json (design 3.14).
+ReadWritePaths=/var/lib/anarchy-export/status
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateUsers=yes
+PrivateIPC=yes
+ProtectProc=invisible
+ProcSubset=pid
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+UMask=0077
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+DevicePolicy=closed
+KeyringMode=private
+
+# Resource limits (design 3.11).
+MemoryMax=384M
+TasksMax=64
+CPUQuota=25%
+IOWeight=10
+LimitNOFILE=1024
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=200

@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: MIT
+#
+# anarchy-api's public socket: the reverse proxy forwards /api/* here
+# (design 3.1, 3.9). No IP address on the public path.
+[Unit]
+Description=anarchy-api public socket
+Documentation=https://github.com/al-maisan/anarchy/blob/main/docs/design.md
+
+[Socket]
+ListenStream=/run/anarchy/api.sock
+# Only the proxy's group may connect (set it to your proxy's group).
+SocketUser=root
+SocketGroup=caddy
+SocketMode=0660
+FileDescriptorName=public
+Service=anarchy-api.service
+
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,68 @@
+# SPDX-License-Identifier: MIT
+#
+# Reverse proxy for anarchy on one host (design 3.1, 3.12, 3.15). Static
+# files are served from disk; /api/* goes to anarchy-api's unix socket.
+# Set your host name; Caddy gets the certificate itself.
+#
+# Not available in Caddy: a cap on the backend's response body (design
+# 3.12 asks 256 KB); anarchy-api's own limits are the bound there.
+{
+	servers {
+		# HTTP/1.1 and HTTP/2 only (no HTTP/3).
+		protocols h1 h2
+		timeouts {
+			read_header 10s
+			read_body 30s
+			write 30s
+			idle 30s
+		}
+		max_header_size 16KB
+	}
+}
+
+book.example.org {
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; worker-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; require-trusted-types-for 'script'; trusted-types anarchy svelte-trusted-html"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(), microphone=(), geolocation=(), interest-cohort=()"
+		Cross-Origin-Opener-Policy same-origin
+		Cross-Origin-Embedder-Policy require-corp
+		Cross-Origin-Resource-Policy same-origin
+		-Server
+		-Via
+	}
+
+	# The API: no compression (length oracles), no upgrades, request body at
+	# most 16 KB, and only the proxy's own headers on answers.
+	handle /api/* {
+		request_body {
+			max_size 16KB
+		}
+		request_header -Upgrade
+		request_header -Connection
+		reverse_proxy unix//run/anarchy/api.sock {
+			transport http {
+				dial_timeout 2s
+				response_header_timeout 10s
+				max_response_header 8KB
+				# Shorter than anarchy-api's idle timeout (30 s).
+				keepalive 15s
+			}
+			# An allowlist (design 3.12): drop every header the backend sends.
+			header_down -*
+			# Set by the proxy itself.
+			header_down Content-Type "application/json; charset=utf-8"
+			header_down Cache-Control no-store
+		}
+	}
+
+	# The booking pages: read-only files of the web app (design 3.2).
+	handle {
+		encode zstd gzip
+		root * /usr/share/anarchy/web
+		file_server
+	}
+}

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+#
+# anarchy-core's state on its own small filesystem (design 3.11): a full
+# state cannot fill the host's disk or inodes. Create the image once, e.g.
+#   truncate -s 256M /var/lib/anarchy.img
+#   mkfs.ext4 -N 20000 -m 0 /var/lib/anarchy.img
+[Unit]
+Description=anarchy-core state filesystem
+
+[Mount]
+What=/var/lib/anarchy.img
+Where=/var/lib/anarchy
+Type=ext4
+Options=loop,nodev,nosuid,noexec
+
+[Install]
+WantedBy=local-fs.target

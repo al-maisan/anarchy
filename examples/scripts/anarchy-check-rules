@@ -1,0 +1,28 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# ExecStartPre= check of the anarchy units (design 3.9, 3.11): fails unless
+# the nft table "inet anarchy" is loaded with anarchy-core's final drop
+# rule, and, given a port, the sync-port drop rule for that port and an
+# unprivileged port start above it. Fails closed on every doubt.
+# Usage: anarchy-check-rules [sync-port]
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+fail() {
+	echo "anarchy-check-rules: $*" >&2
+	exit 1
+}
+
+rules=$(nft list table inet anarchy 2>/dev/null) || fail "nft table inet anarchy is not loaded"
+printf '%s\n' "$rules" | grep -q 'comment "anarchy-core: everything else"' ||
+	fail "anarchy-core's drop rule is missing"
+if [ $# -ge 1 ]; then
+	port=$1
+	case "$port" in '' | *[!0-9]*) fail "bad port" ;; esac
+	printf '%s\n' "$rules" | grep -Eq "oifname \"lo\" tcp dport $port drop\$" ||
+		fail "the sync-port rule for $port is missing"
+	start=$(cat /proc/sys/net/ipv4/ip_unprivileged_port_start) || fail "cannot read ip_unprivileged_port_start"
+	case "$start" in '' | *[!0-9]*) fail "bad ip_unprivileged_port_start" ;; esac
+	[ "$start" -gt "$port" ] || fail "net.ipv4.ip_unprivileged_port_start ($start) must be above $port"
+fi

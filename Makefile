@@ -5,11 +5,16 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/al-maisan/anarchy/internal/buildinfo.version=$(VERSION)
 
-.PHONY: ci build test test-scripts fuzz lint vuln spdx licences repro secrets go-version hooks clean
+.PHONY: ci build test test-scripts fuzz lint vuln spdx licences repro secrets go-version examples hooks clean
 
 # Everything CI runs (except the daily go-version check and the
 # vulnerability-reporting check); run it before every push.
-ci: lint test test-scripts fuzz spdx licences vuln build repro secrets
+ci: lint test test-scripts fuzz spdx licences vuln build repro secrets examples
+
+# The deployment examples parse, score and fail closed (systemd-analyze,
+# nft, caddy where available; REQUIRE_TOOLS=1 makes a missing tool fail).
+examples:
+	scripts/check-examples.sh
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/anarchy ./cmd/anarchy
@@ -47,7 +52,7 @@ lint:
 	go mod tidy -diff
 	go vet ./...
 	go tool staticcheck ./...
-	shellcheck -x $$(git ls-files '*.sh')
+	shellcheck -x $$(git ls-files '*.sh') examples/scripts/anarchy-check-rules
 
 vuln:
 	go tool govulncheck ./...

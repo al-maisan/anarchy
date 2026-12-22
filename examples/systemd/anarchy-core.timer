@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+#
+# anarchy-core runs 30 s after the previous run ended, so runs never overlap
+# and never queue up (design 3.5, 3.16).
+[Unit]
+Description=anarchy-core run timer
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -123,11 +123,30 @@ jobs:
           cache: false
       - run: make repro VERSION=v0.0.0-ci
 
+  # The deployment examples (design 3.11): systemd units parse and score at
+  # most 1.5, the nft table loads and the rules check fails closed, the
+  # Caddyfile is valid. Every tool is required here (REQUIRE_TOOLS=1).
+  examples:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: sudo apt-get install -y --no-install-recommends nftables
+      # Pinned; the module is checked against the Go checksum database.
+      - run: GOBIN="$RUNNER_TEMP/bin" go install github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9
+      - run: PATH="$RUNNER_TEMP/bin:$PATH" REQUIRE_TOOLS=1 make examples
+
   # The check the ruleset on main requires: green only when every job above
   # succeeded (a failed, cancelled or skipped job fails it).
   test:
     if: always()
-    needs: [checks, scripts, fuzz, repro]
+    needs: [checks, scripts, fuzz, repro, examples]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

@@ -401,7 +401,7 @@ func credDirSkip(t *testing.T, skip []string, extra map[string]string) string {
 	dir := t.TempDir()
 	k := strings.Repeat("k", keySize)
 	files := map[string]string{
-		"master.1": k, "master.3": k, "nomail.key": k, "sync.key": k,
+		"master_1": k, "master_3": k, "nomail.key": k, "sync.key": k,
 		"smtp.user": "booking\n", "smtp.password": "pw\n", "radicale_svc_anna-k7q2x9": "secret\n",
 	}
 	for n, v := range extra {
@@ -424,24 +424,25 @@ func TestCredentials(t *testing.T) {
 		t.Fatalf("got %+v", c)
 	}
 	k := strings.Repeat("k", keySize)
-	if _, err := LoadCoreCredentials(credDir(t, "", map[string]string{"master.4": k, "master.5": k}), true); err != nil {
+	if _, err := LoadCoreCredentials(credDir(t, "", map[string]string{"master_4": k, "master_5": k}), true); err != nil {
 		t.Errorf("four keys during replace-all: %v", err)
 	}
 	for name, d := range map[string]string{
 		"no nomail":        credDir(t, "nomail.key", nil),
 		"no sync":          credDir(t, "sync.key", nil),
 		"no smtp password": credDir(t, "smtp.password", nil),
-		"short key":        credDir(t, "", map[string]string{"master.2": "short"}),
+		"short key":        credDir(t, "", map[string]string{"master_2": "short"}),
 		"empty key":        credDir(t, "", map[string]string{"sync.key": ""}),
 		"long key":         credDir(t, "", map[string]string{"nomail.key": k + "x"}),
-		"four keys":        credDir(t, "", map[string]string{"master.4": k, "master.5": k}),
-		"no master":        credDirSkip(t, []string{"master.1", "master.3"}, nil),
-		"empty master":     credDir(t, "", map[string]string{"master.3": ""}),
+		"four keys":        credDir(t, "", map[string]string{"master_4": k, "master_5": k}),
+		"no master":        credDirSkip(t, []string{"master_1", "master_3"}, nil),
+		"empty master":     credDir(t, "", map[string]string{"master_3": ""}),
 		"symlink":          credLink(t),
 		"two lines":        credDir(t, "", map[string]string{"smtp.user": "a\nb\n"}),
 		"empty password":   credDir(t, "", map[string]string{"smtp.password": "\n"}),
 		"unknown file":     credDir(t, "", map[string]string{"api.token": "x"}),
-		"epoch zero":       credDir(t, "", map[string]string{"master.0": k}),
+		"epoch zero":       credDir(t, "", map[string]string{"master_0": k}),
+		"old master name":  credDir(t, "", map[string]string{"master.9": strings.Repeat("k", keySize)}),
 	} {
 		if _, err := LoadCoreCredentials(d, false); err == nil {
 			t.Errorf("%s: loaded", name)

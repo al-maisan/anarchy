@@ -18,7 +18,9 @@ import (
 // Credentials are the secrets of anarchy-core, from the systemd credential
 // directory ($CREDENTIALS_DIRECTORY, LoadCredential=). File names:
 //
-//	master.<epoch>        32 bytes each; the highest epoch is the current one
+//	master_<epoch>        32 bytes each; the highest epoch is the current one
+//	                      (LoadCredential=master:<dir> loads a directory
+//	                      with one file per epoch, named by its number)
 //	nomail.key            32 bytes, the never-mail key (not rotated)
 //	sync.key              32 bytes, shared with anarchy-api
 //	smtp.user             one line
@@ -41,7 +43,7 @@ type Credentials struct {
 const keySize = 32
 
 var (
-	masterRe  = regexp.MustCompile(`^master\.([1-9][0-9]{0,8})$`)
+	masterRe  = regexp.MustCompile(`^master_([1-9][0-9]{0,8})$`)
 	serviceRe = regexp.MustCompile(`^radicale_svc_([a-z0-9_-]{3,64})$`)
 )
 

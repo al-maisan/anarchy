@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MIT
+#
+# The sync port: only anarchy-core connects here (design 3.9). A port below
+# 1024 on loopback. The check runs before the port is bound: without the
+# nft rules, or with unprivileged users allowed to bind it, the socket does
+# not start (it runs in the host's network namespace).
+[Unit]
+Description=anarchy-api sync socket
+Documentation=https://github.com/al-maisan/anarchy/blob/main/docs/design.md
+# The check needs the rules and the sysctl in place: run after the units
+# that load them (nftables.service loads examples/nft/anarchy.nft, e.g. from
+# /etc/nftables.conf; systemd-sysctl.service loads examples/sysctl.d).
+Wants=nftables.service
+After=nftables.service systemd-sysctl.service
+
+[Socket]
+ExecStartPre=/usr/local/lib/anarchy/anarchy-check-rules 900
+ListenStream=127.0.0.1:900
+FileDescriptorName=sync
+Service=anarchy-api.service
+# A small connection cap: only core connects.
+MaxConnections=8
+Backlog=16
+
+[Install]
+WantedBy=sockets.target
