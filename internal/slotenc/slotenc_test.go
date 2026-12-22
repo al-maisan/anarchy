@@ -77,3 +77,16 @@ func TestExpandRefuses(t *testing.T) {
 		}
 	}
 }
+
+// Parse takes only the canonical slot ID.
+func TestParse(t *testing.T) {
+	if s, l, ok := Parse("2026-12-21T08:30Z/45"); !ok || !s.Equal(time.Date(2026, 12, 21, 8, 30, 0, 0, time.UTC)) || l != 45*time.Minute {
+		t.Errorf("good ID: %v %v %v", s, l, ok)
+	}
+	for _, bad := range []string{"", "2026-12-21T08:30Z/045", "2026-12-21T08:30Z/5", "2026-12-21T08:30Z/1000", "2026-12-21T08:30:00Z/30",
+		"2026-12-21T25:30Z/30", "2026-02-30T08:30Z/30", "2026-12-21T08:30+01:00/30", "2026-12-21T08:30Z/30\n", " 2026-12-21T08:30Z/30"} {
+		if _, _, ok := Parse(bad); ok {
+			t.Errorf("%q parsed", bad)
+		}
+	}
+}

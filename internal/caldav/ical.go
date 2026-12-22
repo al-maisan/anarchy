@@ -28,6 +28,7 @@ const (
 // has AllDay set and its dates in StartDate/EndDate (end exclusive, local
 // dates of the tenant); others have UTC Start and End.
 type Event struct {
+	UID                    string
 	Start, End             time.Time
 	AllDay                 bool
 	StartDate, EndDate     time.Time // midnight UTC of the dates, for AllDay
@@ -234,6 +235,7 @@ func event(props map[string]property) (Event, error) {
 	if end.Before(start) {
 		return e, errors.New("ical: event ends before it starts")
 	}
+	e.UID = props["UID"].value
 	e.Transparent = strings.EqualFold(props["TRANSP"].value, "TRANSPARENT")
 	e.Cancelled = strings.EqualFold(props["STATUS"].value, "CANCELLED")
 	if date {

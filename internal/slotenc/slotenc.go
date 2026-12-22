@@ -87,14 +87,10 @@ func (e Encoded) MarshalJSON() ([]byte, error) {
 // Has reports whether the slot ID id is one of the encoded slots, without
 // expanding the list.
 func (e Encoded) Has(id string) bool {
-	m := idRe.FindStringSubmatch(id)
-	if m == nil {
-		return false
-	}
-	base, err1 := time.Parse("2006-01-02T15:04Z", e.Base)
-	start, err2 := time.Parse("2006-01-02T15:04Z", m[1])
-	n, err3 := strconv.Atoi(m[2])
-	if err1 != nil || err2 != nil || err3 != nil || n != e.Len || e.Len < 10 || ID(start, time.Duration(n)*time.Minute) != id {
+	start, slot, ok := Parse(id)
+	base, err := time.Parse("2006-01-02T15:04Z", e.Base)
+	n := int(slot / time.Minute)
+	if !ok || err != nil || n != e.Len || e.Len < 10 {
 		return false
 	}
 	off := int(start.Sub(base) / time.Minute)
@@ -104,6 +100,22 @@ func (e Encoded) Has(id string) bool {
 		}
 	}
 	return false
+}
+
+// Parse reads a slot ID: its UTC start and its length. Only the one
+// canonical form is accepted (ID(start, slot) == id).
+func Parse(id string) (time.Time, time.Duration, bool) {
+	m := idRe.FindStringSubmatch(id)
+	if m == nil {
+		return time.Time{}, 0, false
+	}
+	start, err1 := time.Parse("2006-01-02T15:04Z", m[1])
+	n, err2 := strconv.Atoi(m[2])
+	slot := time.Duration(n) * time.Minute
+	if err1 != nil || err2 != nil || ID(start, slot) != id {
+		return time.Time{}, 0, false
+	}
+	return start, slot, true
 }
 
 var idRe = regexp.MustCompile(`^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z)/([1-9][0-9]{1,2})$`)

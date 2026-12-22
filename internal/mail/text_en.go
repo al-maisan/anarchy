@@ -119,3 +119,14 @@ func ExpiredText(title, pageURL string) (Text, error) {
 		Body:    "The link you used has expired, so nothing was booked.\n\nTo book, please choose a time again:\n  " + pageURL + "\n",
 	}, nil
 }
+
+// EventText is the summary and description of a booking event (design 3.5
+// step 4): the summary is the page title only, the guest's data is in the
+// description (the iCalendar writer escapes it).
+func EventText(title, guestName, guestEmail, note string) (summary, description string) {
+	n := "(no note)"
+	if note != "" {
+		n = note
+	}
+	return title, "Guest: " + guestName + " <" + guestEmail + ">\nNote: " + n + "\n\n" + replyNote
+}

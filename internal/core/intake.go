@@ -65,6 +65,7 @@ func NewIntake(stateDir string, known func(string) bool, now func() time.Time) (
 type Pending struct {
 	Hash  string
 	Entry *syncapi.Entry
+	At    time.Time // when core took it in (its copy's write time)
 }
 
 // PullStats counts what a pull did (counts only, for status and alerts).
@@ -230,7 +231,7 @@ func (in *Intake) read() (map[string][]Pending, int, error) {
 			os.Remove(path)
 			continue
 		}
-		by[en.Tenant] = append(by[en.Tenant], item{Pending{h, en}, info.ModTime()})
+		by[en.Tenant] = append(by[en.Tenant], item{Pending{h, en, info.ModTime()}, info.ModTime()})
 	}
 	out := map[string][]Pending{}
 	for t, items := range by {

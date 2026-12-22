@@ -165,6 +165,9 @@ func TestIntakeTwice(t *testing.T) {
 	if len(w[anna]) != 1 || len(api.entries) != 0 {
 		t.Fatalf("waiting %d, left in api %d", len(w[anna]), len(api.entries))
 	}
+	if at := w[anna][0].At; time.Since(at) > time.Minute || time.Until(at) > time.Minute {
+		t.Errorf("intake time %v", at)
+	}
 	if err := in.Done(w[anna][0].Hash); err != nil {
 		t.Fatal(err)
 	}
