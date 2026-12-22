@@ -14,6 +14,7 @@ import (
 const (
 	PullUntil  = 10 * time.Second
 	TurnsUntil = 30 * time.Second
+	PushUntil  = 45 * time.Second // a slow api cannot hold the run until systemd kills it
 	SendUntil  = 55 * time.Second
 	TurnLimit  = 10 * time.Second // one tenant's turn
 	pullRetry  = 5 * time.Second  // one more try after a failed pull, within the pull phase
@@ -38,6 +39,8 @@ type Report struct {
 	Pull        PullStats
 	PullErr     error
 	Unreadable  int // copies in incoming/ that could not be read (alert)
+	TempRemoved int // temp files a killed run left
+	TempErr     error
 	Turns       int
 	TurnErrs    int
 	PushErr     error
@@ -45,7 +48,8 @@ type Report struct {
 	PhasesOrder []string
 }
 
-// Run does one run: pull and intake, the tenant turns, the push, the send
+// Run does one run, under the caller's lock: temp files of a killed run
+// are removed, then pull and intake, the tenant turns, the push, the send
 // phase, in this order, each bounded by the budget. A failing phase does
 // not stop the later ones; a failing turn ends that turn only.
 func Run(ctx context.Context, start time.Time, p Phases) Report {
@@ -53,6 +57,9 @@ func Run(ctx context.Context, start time.Time, p Phases) Report {
 	until := func(d time.Duration) (context.Context, context.CancelFunc) {
 		return context.WithDeadline(ctx, start.Add(d))
 	}
+
+	// 0. Temp files a killed run left; the caller holds the lock.
+	r.TempRemoved, r.TempErr = RemoveTemp(p.Intake.stateDir)
 
 	// 1. Pull and intake; a failed pull is tried once more.
 	r.PhasesOrder = append(r.PhasesOrder, "pull")
@@ -90,11 +97,15 @@ func Run(ctx context.Context, start time.Time, p Phases) Report {
 	}
 	cancel()
 
-	// 3. Push.
+	// 3. Push until second 45; Push stops at its first failed call.
 	r.PhasesOrder = append(r.PhasesOrder, "push")
-	if ctx.Err() == nil {
-		r.PushErr = p.Push(ctx)
+	pctx, cancel = until(PushUntil)
+	if pctx.Err() == nil {
+		r.PushErr = p.Push(pctx)
+	} else {
+		r.PushErr = errors.New("push skipped: past its deadline")
 	}
+	cancel()
 
 	// 4. Send phase until second 55. No mail goes out if the push failed:
 	// the api may not know the new request IDs yet (design 3.13).

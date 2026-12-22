@@ -2,8 +2,11 @@
 #
 # anarchy-core's state on its own small filesystem (design 3.11): a full
 # state cannot fill the host's disk or inodes. Create the image once, e.g.
-#   truncate -s 256M /var/lib/anarchy.img
-#   mkfs.ext4 -N 20000 -m 0 /var/lib/anarchy.img
+#   truncate -s 1536M /var/lib/anarchy.img
+#   mkfs.ext4 -N 40000 -m 0 /var/lib/anarchy.img
+# Sized for 100 tenants at the default state quota (150 files of at most
+# 64 KB each) plus every other cap of the code, below the 80 % alert; a
+# larger quota needs a larger image (design 3.20: the sum fits).
 [Unit]
 Description=anarchy-core state filesystem
 

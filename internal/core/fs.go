@@ -10,8 +10,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"syscall"
 )
 
@@ -48,6 +50,32 @@ func writeAtomic(dir, name string, data []byte) error {
 	}
 	ok = true
 	return syncDir(dir)
+}
+
+// tempRe is the name writeAtomic gives its temp files (os.CreateTemp puts
+// decimal digits in place of the "*").
+var tempRe = regexp.MustCompile(`^\..+\.tmp-[0-9]+$`)
+
+// RemoveTemp deletes the temp files a killed run left in the state
+// directory (design 3.5: they would use up the small state filesystem).
+// Call it at the start of a run, under the lock, before anything writes.
+// Only regular files with writeAtomic's name are removed; symlinks are not
+// followed.
+func RemoveTemp(stateDir string) (int, error) {
+	n := 0
+	err := filepath.WalkDir(stateDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.Type().IsRegular() && tempRe.MatchString(d.Name()) {
+			if err := os.Remove(path); err != nil {
+				return err
+			}
+			n++
+		}
+		return nil
+	})
+	return n, err
 }
 
 func syncDir(dir string) error {

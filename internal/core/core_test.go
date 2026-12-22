@@ -89,9 +89,11 @@ type fakeAPI struct {
 	acked   []string
 	ackFail int
 	pullErr int
+	calls   int
 }
 
 func (f *fakeAPI) Inbox(_ context.Context, max int) ([]syncapi.Pulled, error) {
+	f.calls++
 	if f.pullErr > 0 {
 		f.pullErr--
 		return nil, errors.New("down")
@@ -285,6 +287,88 @@ func TestCaps(t *testing.T) {
 	}
 }
 
+// Issue #75: a full page of entries that cannot be taken (the tenant is at
+// maxPerTenant) ends the pull after one round instead of asking again
+// until the deadline.
+func TestPullNoSpin(t *testing.T) {
+	in, _ := newIntake(t)
+	api := &fakeAPI{}
+	for i := 0; i < maxPerTenant; i++ {
+		api.entries = append(api.entries, entry(t, anna, "G"+strconv.Itoa(i)))
+	}
+	if st, err := in.Pull(context.Background(), api); err != nil || st.Added != maxPerTenant {
+		t.Fatalf("fill: %+v %v", st, err)
+	}
+	for i := 0; i < syncapi.MaxEntries; i++ {
+		api.entries = append(api.entries, entry(t, anna, "H"+strconv.Itoa(i)))
+	}
+	api.calls = 0
+	st, err := in.Pull(context.Background(), api)
+	if err != nil || st.Added != 0 || api.calls != 1 || len(api.entries) != syncapi.MaxEntries {
+		t.Errorf("%+v %v: %d inbox calls, %d left", st, err, api.calls, len(api.entries))
+	}
+}
+
+// Issue #75: a slow api ends the push at its deadline (second 45), and no
+// mail goes out after it.
+func TestPushDeadline(t *testing.T) {
+	in, _ := newIntake(t)
+	sent := false
+	p := Phases{Intake: in, Source: &fakeAPI{}, Order: func() []string { return nil },
+		Turn: func(context.Context, string, []Pending) error { return nil },
+		Push: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
+		Send: func(context.Context) error { sent = true; return nil }}
+	begin := time.Now()
+	r := Run(context.Background(), begin.Add(-PushUntil+300*time.Millisecond), p)
+	if !errors.Is(r.PushErr, context.DeadlineExceeded) || sent || time.Since(begin) > 5*time.Second {
+		t.Errorf("push %v, sent %v, took %v", r.PushErr, sent, time.Since(begin))
+	}
+	// Past the push deadline already: no push call at all.
+	called := false
+	p.Push = func(context.Context) error { called = true; return nil }
+	if r := Run(context.Background(), time.Now().Add(-PushUntil-time.Second), p); called || r.PushErr == nil {
+		t.Errorf("push after its deadline: %v %v", called, r.PushErr)
+	}
+}
+
+// Issue #75: temp files a killed run left are gone after the next run;
+// other files, a temp-like directory and symlinks are left alone.
+func TestRemoveTemp(t *testing.T) {
+	in, dir := newIntake(t)
+	if _, err := OpenStore(dir, anna); err != nil {
+		t.Fatal(err)
+	}
+	keep := []string{"seen.json", "incoming/x.json", ".seen.json.tmp-", ".seen.json.tmp-12a", "seen.json.tmp-1"}
+	gone := []string{".seen.json.tmp-123", "incoming/.ab.json.tmp-9", "tenants/" + anna + "/requests/." + uuid + ".json.tmp-77"}
+	for _, f := range append(keep, gone...) {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	os.Mkdir(filepath.Join(dir, ".d.tmp-5"), 0o700)
+	outside := filepath.Join(t.TempDir(), ".o.tmp-1")
+	os.WriteFile(outside, []byte("x"), 0o600)
+	os.Symlink(outside, filepath.Join(dir, ".l.tmp-2"))
+	r := Run(context.Background(), time.Now(), Phases{Intake: in, Source: &fakeAPI{}, Order: func() []string { return nil },
+		Push: func(context.Context) error { return nil }, Send: func(context.Context) error { return nil }})
+	if r.TempRemoved != len(gone) || r.TempErr != nil {
+		t.Errorf("removed %d (%v), want %d", r.TempRemoved, r.TempErr, len(gone))
+	}
+	for _, f := range gone {
+		if _, err := os.Stat(filepath.Join(dir, f)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s still there", f)
+		}
+	}
+	for _, f := range append(keep, ".d.tmp-5", ".l.tmp-2") {
+		if _, err := os.Lstat(filepath.Join(dir, f)); err != nil {
+			t.Errorf("%s removed", f)
+		}
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Error("symlink target removed")
+	}
+}
+
 func TestRunOrder(t *testing.T) {
 	in, _ := newIntake(t)
 	api := &fakeAPI{entries: [][]byte{entry(t, anna, "G")}, pullErr: 1}
@@ -325,10 +409,10 @@ func TestRunOrder(t *testing.T) {
 	if got := strings.Join(seq, ","); got != "push,send" {
 		t.Errorf("past the turn budget: %s", got)
 	}
-	// Past the send budget too: no mail starts.
+	// Past the push deadline: neither push nor mail starts.
 	seq = nil
-	Run(context.Background(), time.Now().Add(-SendUntil-time.Second), p)
-	if got := strings.Join(seq, ","); got != "push" {
-		t.Errorf("past the send budget: %s", got)
+	Run(context.Background(), time.Now().Add(-PushUntil-time.Second), p)
+	if got := strings.Join(seq, ","); got != "" {
+		t.Errorf("past the push deadline: %s", got)
 	}
 }

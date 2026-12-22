@@ -28,6 +28,7 @@ const (
 	maxUnusable    = 10000 // lines
 	maxUnusableLog = 1 << 20
 	maxSeenFile    = 4 << 20
+	maxDayFile     = 64 << 10 // intake-day.json
 )
 
 // Source is the sync API as intake needs it (syncapi.Client).
@@ -145,6 +146,9 @@ func (in *Intake) Pull(ctx context.Context, src Source) (PullStats, error) {
 			return st, err
 		}
 		lines = nil
+		if len(ack) == 0 {
+			break // nothing taken (every entry waits for room): asking again gives the same
+		}
 		// Only after the copies, the seen list and the counts are durable.
 		if err := src.Ack(ctx, ack); err != nil {
 			return st, err
@@ -264,7 +268,7 @@ type dayCount struct {
 func (in *Intake) loadDay() (*dayCount, error) {
 	today := in.now().UTC().Format("2006-01-02")
 	fresh := &dayCount{Day: today, Tenant: map[string]int{}}
-	b, err := readCapped(filepath.Join(in.stateDir, "intake-day.json"), 64<<10)
+	b, err := readCapped(filepath.Join(in.stateDir, "intake-day.json"), maxDayFile)
 	if errors.Is(err, os.ErrNotExist) {
 		return fresh, nil
 	}
