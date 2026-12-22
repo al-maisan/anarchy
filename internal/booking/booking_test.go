@@ -513,10 +513,11 @@ func TestConfirmToken(t *testing.T) {
 }
 
 // Other entry types wait in incoming/ for their own parts.
-func TestOtherEntriesKept(t *testing.T) {
+func TestOtherEntriesDropped(t *testing.T) {
 	g := newRig(t)
-	rep := g.turn(t, g.entry(syncapi.Entry{Type: syncapi.TypeCancel, Token: "x"}), g.entry(syncapi.Entry{Type: syncapi.TypeNoMail, Token: "x"}))
-	if rep.Kept != 2 || len(g.done) != 0 {
+	rep := g.turn(t, g.entry(syncapi.Entry{Type: syncapi.TypeCancel, Token: "x"}), g.entry(syncapi.Entry{Type: syncapi.TypeNoMail, Token: "x"}),
+		g.entry(syncapi.Entry{Type: syncapi.TypeReschedule, Token: "x"}))
+	if rep.Dropped["not_built_cancel"] != 1 || rep.Dropped["not_built_nomail"] != 1 || rep.Dropped["not_built_reschedule"] != 1 || len(g.done) != 3 {
 		t.Errorf("%+v, done %v", rep, g.done)
 	}
 }

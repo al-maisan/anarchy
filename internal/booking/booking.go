@@ -57,21 +57,23 @@ const (
 
 // Data is the booking part of a request's state (core.Request.Data).
 type Data struct {
-	BookID          string            `json:"book_id"` // the browser's id, for the dedupe
-	Slot            string            `json:"slot"`
-	Name            string            `json:"name"`
-	Email           string            `json:"email"`
-	Note            string            `json:"note,omitempty"`
-	ConfirmSentMS   int64             `json:"confirm_sent_ms,omitempty"`
-	ConfirmMS       int64             `json:"confirm_ms,omitempty"` // intake time of the confirm
-	Replaced        bool              `json:"replaced,omitempty"`
-	VideoURL        string            `json:"video_url,omitempty"`
-	Organizer       string            `json:"organizer,omitempty"`
-	OrganizerName   string            `json:"organizer_name,omitempty"`
-	Sequence        uint64            `json:"sequence"`
-	Generation      uint64            `json:"generation"`
-	RescheduleCount uint64            `json:"reschedule_count"`
-	Mails           map[string]string `json:"mails,omitempty"` // kind → "due" or "sent"
+	BookID          string              `json:"book_id"` // the browser's id, for the dedupe
+	Slot            string              `json:"slot"`
+	Name            string              `json:"name"`
+	Email           string              `json:"email"`
+	Note            string              `json:"note,omitempty"`
+	ConfirmSentMS   int64               `json:"confirm_sent_ms,omitempty"`
+	ConfirmMS       int64               `json:"confirm_ms,omitempty"` // intake time of the confirm
+	Replaced        bool                `json:"replaced,omitempty"`
+	VideoURL        string              `json:"video_url,omitempty"`
+	Organizer       string              `json:"organizer,omitempty"`
+	OrganizerName   string              `json:"organizer_name,omitempty"`
+	Sequence        uint64              `json:"sequence"`
+	Generation      uint64              `json:"generation"`
+	RescheduleCount uint64              `json:"reschedule_count"`
+	Mails           map[string]string   `json:"mails,omitempty"`     // kind → "due", "sent" or "ended" (never sent)
+	Attempts        map[string]*Attempt `json:"attempts,omitempty"`  // kind → its attempt record (send.go)
+	DNSTries        int                 `json:"dns_tries,omitempty"` // domain checks that timed out
 }
 
 // Calendar is what the machine needs of the CalDAV client.
@@ -107,9 +109,9 @@ type Machine struct {
 
 // Report counts what a turn did, and the alerts it raised (kinds only).
 type Report struct {
-	Added, Confirmed, Booked, Taken, Failed, Kept int
-	Dropped                                       map[string]int // by reason
-	Alerts                                        []string
+	Added, Confirmed, Booked, Taken, Failed int
+	Dropped                                 map[string]int // by reason
+	Alerts                                  []string
 }
 
 func (r *Report) drop(reason string) {
@@ -124,14 +126,18 @@ type req struct {
 	d Data
 }
 
-func (m *Machine) load() ([]*req, error) {
-	ids, err := m.Store.IDs()
+func (m *Machine) load() ([]*req, error) { return loadAll(m.Store) }
+
+// loadAll reads every request of a tenant; one unreadable file fails all,
+// so nothing acts on a partial view of the tenant.
+func loadAll(store *core.Store) ([]*req, error) {
+	ids, err := store.IDs()
 	if err != nil {
 		return nil, err
 	}
 	var rs []*req
 	for _, id := range ids {
-		r, err := m.Store.Load(id)
+		r, err := store.Load(id)
 		if err != nil {
 			return nil, err // never act on a partial view of the tenant
 		}
@@ -146,13 +152,15 @@ func (m *Machine) load() ([]*req, error) {
 	return rs, nil
 }
 
-func (m *Machine) save(r *req) error {
+func (m *Machine) save(r *req) error { return saveReq(m.Store, r) }
+
+func saveReq(store *core.Store, r *req) error {
 	b, err := json.Marshal(r.d)
 	if err != nil {
 		return err
 	}
 	r.Data = b
-	return m.Store.Save(r.Request)
+	return store.Save(r.Request)
 }
 
 func due(d *Data, kind string) {
@@ -174,19 +182,24 @@ func Sent(r *core.Request, kind string, at time.Time) error {
 	if d.Mails[kind] != "due" {
 		return errors.New("booking: mail not due")
 	}
-	d.Mails[kind] = "sent"
-	if kind == MailConfirm && r.State == New {
-		r.State, d.ConfirmSentMS = ConfirmSent, at.UnixMilli()
-	}
+	markSent(&r.State, &d, kind, at)
 	b, err := json.Marshal(d)
 	r.Data = b
 	return err
 }
 
+func markSent(state *string, d *Data, kind string, at time.Time) {
+	d.Mails[kind] = "sent"
+	delete(d.Attempts, kind)
+	if kind == MailConfirm && *state == New {
+		*state, d.ConfirmSentMS = ConfirmSent, at.UnixMilli()
+	}
+}
+
 // Turn is one tenant's turn: resume the requests in booking, then the
 // waiting confirmed ones (in confirm order), then apply the new entries,
 // then expire unconfirmed requests. Entries of other types (cancel,
-// reschedule, nomail) are left in incoming/ for their own parts.
+// reschedule, nomail) are dropped and counted until their parts exist.
 func (m *Machine) Turn(ctx context.Context, entries []core.Pending) (Report, error) {
 	var rep Report
 	rs, err := m.load()
@@ -223,8 +236,10 @@ func (m *Machine) Turn(ctx context.Context, entries []core.Pending) (Report, err
 		case syncapi.TypeConfirm:
 			err = m.confirm(ctx, rs, p, &rep)
 		default:
-			rep.Kept++
-			continue
+			// Cancel, reschedule and never-mail are not built yet (#18, #23,
+			// #19): such an entry is dropped and counted, so junk of these
+			// kinds cannot fill incoming/ and block the bookings.
+			rep.drop("not_built_" + p.Entry.Type)
 		}
 		if err != nil {
 			return rep, err
@@ -439,26 +454,35 @@ func (m *Machine) free(ctx context.Context, rs []*req, r *req, start time.Time, 
 
 // event builds the whole event from the state (design 3.5 step 4).
 func (m *Machine) event(r *req) (string, error) {
-	start, slot, ok := slotenc.Parse(r.d.Slot)
-	if !ok {
-		return "", errors.New("bad slot in state")
-	}
-	tk, err := m.T.Masters.TenantKey(r.Epoch, m.T.Name)
+	ev, err := eventOf(&m.T, r, m.Now())
 	if err != nil {
 		return "", err
+	}
+	return ev.ICS("")
+}
+
+// eventOf is the event of a request, with core's mark; the bookings
+// collection and the mails carry the same one.
+func eventOf(t *Tenant, r *req, now time.Time) (*mail.Event, error) {
+	start, slot, ok := slotenc.Parse(r.d.Slot)
+	if !ok {
+		return nil, errors.New("bad slot in state")
+	}
+	tk, err := t.Masters.TenantKey(r.Epoch, t.Name)
+	if err != nil {
+		return nil, err
 	}
 	mark, err := keys.Mark(tk, r.Epoch, keys.MarkFields{ID: r.ID, Email: r.d.Email, Start: start, End: start.Add(slot),
 		Sequence: r.d.Sequence, Generation: r.d.Generation, RescheduleCount: r.d.RescheduleCount,
 		Name: r.d.Name, VideoURL: r.d.VideoURL, Organizer: r.d.Organizer, Note: r.d.Note})
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	sum, desc := mail.EventText(m.T.Title, r.d.Name, r.d.Email, r.d.Note)
-	ev := mail.Event{UID: r.ID, OrganizerName: r.d.OrganizerName, Organizer: r.d.Organizer,
+	sum, desc := mail.EventText(t.Title, r.d.Name, r.d.Email, r.d.Note)
+	return &mail.Event{UID: r.ID, OrganizerName: r.d.OrganizerName, Organizer: r.d.Organizer,
 		AttendeeName: r.d.Name, Attendee: r.d.Email, Start: start, End: start.Add(slot),
 		Sequence: int(r.d.Sequence), Summary: sum, Description: desc, VideoURL: r.d.VideoURL,
-		Note: r.d.Note, Mark: mark, Stamp: m.Now()}
-	return ev.ICS("")
+		Note: r.d.Note, Mark: mark, Stamp: now}, nil
 }
 
 // put writes the event of a request in booking with If-None-Match: *.

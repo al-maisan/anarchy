@@ -396,17 +396,18 @@ func TestSend(t *testing.T) {
 		set  func(r *relay)
 		want Outcome
 	}{
-		"accepted":    {func(r *relay) {}, Accepted},
-		"no starttls": {func(r *relay) { r.starttls = false }, Retry},
-		"4xx rcpt":    {func(r *relay) { r.rcpt = "451 try later" }, Retry},
-		"5xx rcpt":    {func(r *relay) { r.rcpt = "550 no such user" }, Failed},
+		"accepted":      {func(r *relay) {}, Accepted},
+		"no starttls":   {func(r *relay) { r.starttls = false }, Retry},
+		"4xx rcpt":      {func(r *relay) { r.rcpt = "451 try later" }, Deferred},
+		"4xx mail from": {func(r *relay) { r.from = "451 later" }, Retry},
+		"5xx rcpt":      {func(r *relay) { r.rcpt = "550 no such user" }, Failed},
 		// A 5xx earlier in the session is the relay's or our config's fault,
 		// not the mail's: Retry (the "SMTP down" alert fires on it).
 		"5xx ehlo":       {func(r *relay) { r.ehlo = "554 go away" }, Retry},
 		"5xx auth":       {func(r *relay) { r.auth = "535 bad credentials" }, Retry},
 		"5xx mail from":  {func(r *relay) { r.from = "553 sender not allowed" }, Retry},
 		"5xx data":       {func(r *relay) { r.data = "554 no data now" }, Retry},
-		"4xx after data": {func(r *relay) { r.final = "452 full" }, Retry},
+		"4xx after data": {func(r *relay) { r.final = "452 full" }, Deferred},
 		"5xx after data": {func(r *relay) { r.final = "554 rejected" }, Failed},
 		"answer lost":    {func(r *relay) { r.final = "drop" }, Unknown},
 		"endless reply":  {func(r *relay) { r.huge = true }, Retry},
@@ -549,6 +550,18 @@ func TestCheckDomains(t *testing.T) {
 		if got[d] != w {
 			t.Errorf("%s: %v, want %v", d, got[d], w)
 		}
+	}
+	// The caller's budget, not the name, cuts the lookup: no try is spent.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	got = CheckDomains(ctx, r, []string{"slow.example.org", "err.example.org"})
+	if got["slow.example.org"] != DomainSkipped || got["err.example.org"] != DomainRetry {
+		t.Errorf("under a short budget: %v", got)
+	}
+	ended, stop := context.WithCancel(context.Background())
+	stop()
+	if got = CheckDomains(ended, r, []string{"mx.example.org"}); got["mx.example.org"] != DomainSkipped {
+		t.Errorf("after the budget: %v", got)
 	}
 }
 

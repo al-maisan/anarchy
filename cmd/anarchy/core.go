@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/al-maisan/anarchy/internal/booking"
+	"github.com/al-maisan/anarchy/internal/buildinfo"
+	"github.com/al-maisan/anarchy/internal/caldav"
+	"github.com/al-maisan/anarchy/internal/config"
+	"github.com/al-maisan/anarchy/internal/core"
+	"github.com/al-maisan/anarchy/internal/coreapp"
+	"github.com/al-maisan/anarchy/internal/keys"
+	"github.com/al-maisan/anarchy/internal/mail"
+	"github.com/al-maisan/anarchy/internal/slots"
+	"github.com/al-maisan/anarchy/internal/syncapi"
+)
+
+// etcDir holds the main config, the tenant files and the replace-all
+// record (design 3.6, 3.21); tests point it elsewhere.
+var etcDir = "/etc/anarchy"
+
+// runCore is one anarchy-core run (design 3.5, 3.16), a oneshot started by
+// anarchy-core.timer. Credentials come from $CREDENTIALS_DIRECTORY, the
+// state from $STATE_DIRECTORY (the unit's StateDirectory=). A broken main
+// config or credentials stop it; a broken tenant file only switches that
+// page off. A run that finds the lock held exits with success: the other
+// run does the work (#12).
+func runCore(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "usage: anarchy core")
+		return exitUsage
+	}
+	fail := func(err error) int {
+		fmt.Fprintln(stderr, "anarchy core:", err)
+		return 1
+	}
+	state, creds := os.Getenv("STATE_DIRECTORY"), os.Getenv("CREDENTIALS_DIRECTORY")
+	if !filepath.IsAbs(state) || strings.Contains(state, ":") || !filepath.IsAbs(creds) {
+		return fail(errors.New("STATE_DIRECTORY (one path) and CREDENTIALS_DIRECTORY must be absolute paths"))
+	}
+	unlock, err := core.Lock(filepath.Join(state, "lock"))
+	if errors.Is(err, core.ErrLocked) {
+		fmt.Fprintln(stdout, "anarchy core: another run holds the lock")
+		return exitOK
+	}
+	if err != nil {
+		return fail(err)
+	}
+	defer unlock()
+	app, err := loadCore(state, creds)
+	if err != nil {
+		return fail(err)
+	}
+	app.Log = stdout
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	r, err := app.Run(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	status := func(err error) string {
+		if err != nil {
+			return "failed"
+		}
+		return "ok"
+	}
+	fmt.Fprintf(stdout, "anarchy core: run: pulled %d (unusable %d, over cap %d, pull %s), turns %d (errors %d), push %s, send %s\n",
+		r.Pull.Added, r.Pull.Unusable, r.Pull.OverCap, status(r.PullErr), r.Turns, r.TurnErrs, status(r.PushErr), status(r.SendErr))
+	return exitOK
+}
+
+// loadCore reads the config, the tenant files and the credentials and
+// builds the run's parts.
+func loadCore(state, credDir string) (*coreapp.App, error) {
+	m, err := config.LoadMain(filepath.Join(etcDir, "anarchy.toml"))
+	if err != nil {
+		return nil, err
+	}
+	if _, err := m.Source(buildinfo.Get()); err != nil {
+		return nil, err
+	}
+	_, err = os.Lstat(filepath.Join(etcDir, "replace-all"))
+	replaceAll := err == nil
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	cr, err := config.LoadCoreCredentials(credDir, replaceAll)
+	if err != nil {
+		return nil, err
+	}
+	ts, err := config.LoadTenants(filepath.Join(etcDir, "tenants"), m)
+	if err != nil {
+		return nil, err
+	}
+	if len(ts) > syncapi.MaxTenants { // the summary could never be pushed: no page and no mail would work
+		return nil, fmt.Errorf("tenant files: %d, at most %d", len(ts), syncapi.MaxTenants)
+	}
+	nm, err := keys.NewNoMail(cr.NoMail)
+	if err != nil {
+		return nil, err
+	}
+	sc, err := syncapi.NewClient(m.Sync.Address, cr.Sync, syncapi.NewCounter(filepath.Join(state, "sync-counter")))
+	if err != nil {
+		return nil, err
+	}
+	app := &coreapp.App{
+		StateDir: state,
+		BaseURL:  strings.TrimSuffix(m.PublicBaseURL, "/"),
+		IDDomain: m.SMTP.MessageIDDomain,
+		Refresh:  m.Core.SlotRefresh.D(),
+		Sync:     sc,
+		Relay: &mail.Relay{Host: m.SMTP.Host, Port: m.SMTP.Port, Implicit: m.SMTP.TLS == "implicit",
+			User: cr.SMTPUser, Password: cr.SMTPPassword, HeloName: m.SMTP.MessageIDDomain},
+		DNS:    &net.Resolver{PreferGo: true},
+		NoMail: nm,
+		Now:    time.Now,
+		NewID:  keys.NewRequestID,
+	}
+	for _, t := range ts {
+		app.Tenants = append(app.Tenants, coreTenant(m, cr, t))
+	}
+	coreapp.Sorted(app.Tenants)
+	return app, nil
+}
+
+// coreTenant builds one tenant; what does not fit sets Err (page off).
+// The Radicale user is the tenant name, its service user svc_<name>, the
+// collections <name>/calendar and <name>/bookings (design 3.17).
+func coreTenant(m *config.Main, cr *config.Credentials, ct config.Tenant) *coreapp.Tenant {
+	t := &coreapp.Tenant{Name: ct.Name, Err: ct.Err, Settings: ct.Settings}
+	if t.Err != nil {
+		return t
+	}
+	s := &ct.Settings
+	loc, err := time.LoadLocation(s.TimeZone)
+	if err != nil {
+		t.Err = errors.New("time zone not found")
+		return t
+	}
+	days, err := s.Windows.Days()
+	if err != nil {
+		t.Err = err
+		return t
+	}
+	pass, ok := cr.Service[ct.Name]
+	if !ok {
+		t.Err = errors.New("no service password")
+		return t
+	}
+	cal, err := caldav.NewClient(m.Radicale.URL, "svc_"+ct.Name, pass)
+	if err != nil {
+		t.Err = err
+		return t
+	}
+	t.Cal = cal
+	t.Book = booking.Tenant{
+		Name: ct.Name, Title: s.Title, DisplayName: s.DisplayName, Sender: m.SMTP.Sender,
+		Busy: ct.Name + "/calendar", Bookings: ct.Name + "/bookings",
+		Params: slots.Params{Loc: loc, Days: days, Slot: s.SlotLength.D(), Buffer: s.Buffer.D(),
+			MinNotice: s.MinNotice.D(), Horizon: s.Horizon.D()},
+		ConfirmLifetime: m.Core.ConfirmLink.D(),
+		VideoTemplate:   s.VideoURLTemplate,
+		Masters:         keys.Masters(cr.Masters),
+		Epoch:           cr.Current,
+	}
+	return t
+}

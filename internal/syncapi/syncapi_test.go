@@ -457,3 +457,50 @@ func FuzzDecodeInbox(f *testing.F) {
 		}
 	})
 }
+
+// The summary's answer names the tenants without data: all of them after
+// an api restart, none once their data is pushed (design 3.9).
+func TestSummaryNoData(t *testing.T) {
+	_, c, _ := setup(t)
+	ctx := context.Background()
+	got, err := c.PushSummary(ctx, summary("anna-k7q2x9", "bob-a1b2c3"))
+	if err != nil || strings.Join(got, ",") != "anna-k7q2x9,bob-a1b2c3" {
+		t.Fatalf("first summary: %v %v", got, err)
+	}
+	td := &Public{Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: json.RawMessage(`{}`)}
+	if err := c.Push(ctx, td); err != nil {
+		t.Fatal(err)
+	}
+	if got, err = c.PushSummary(ctx, summary("anna-k7q2x9", "bob-a1b2c3")); err != nil || strings.Join(got, ",") != "bob-a1b2c3" {
+		t.Fatalf("after anna's data: %v %v", got, err)
+	}
+	// An api restart: a new store holds no data.
+	_, c, _ = setup(t)
+	if got, err = c.PushSummary(ctx, summary("anna-k7q2x9", "bob-a1b2c3")); err != nil || len(got) != 2 {
+		t.Fatalf("after a restart: %v %v", got, err)
+	}
+	if _, err := c.PushSummary(ctx, td); err == nil {
+		t.Error("PushSummary sent tenant data")
+	}
+}
+
+// Core trusts the answer only as far as the summary it sent.
+func TestSummaryReplyRefused(t *testing.T) {
+	p := summary("anna-k7q2x9", "bob-a1b2c3")
+	for name, b := range map[string]string{
+		"unknown tenant": `{"v":"1","no_data":["carl-zzzzzz"]}`,
+		"name twice":     `{"v":"1","no_data":["anna-k7q2x9","anna-k7q2x9"]}`,
+		"too many":       `{"v":"1","no_data":["anna-k7q2x9","bob-a1b2c3","anna-k7q2x9"]}`,
+		"null":           `{"v":"1","no_data":null}`,
+		"missing":        `{"v":"1"}`,
+		"other format":   `{"v":"2","no_data":[]}`,
+		"extra field":    `{"v":"1","no_data":[],"x":1}`,
+	} {
+		if _, err := decodeSummaryReply([]byte(b), p); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if got, err := decodeSummaryReply([]byte(`{"v":"1","no_data":[]}`), p); err != nil || len(got) != 0 {
+		t.Errorf("empty answer: %v %v", got, err)
+	}
+}

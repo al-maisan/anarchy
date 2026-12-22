@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"syscall"
+
+	"github.com/al-maisan/anarchy/internal/syncapi"
 )
 
 // writeAtomic writes data to dir/name durably: a temp file in the same
@@ -128,4 +130,44 @@ func Lock(path string) (func(), error) {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		f.Close()
 	}, nil
+}
+
+// Caps of core's two small state files of other parts (internal/coreapp):
+// a tenant's slot state (its slots plus a few fields) and the run state.
+const (
+	MaxTenantState = syncapi.MaxPublic + 4<<10
+	MaxRunState    = 4 << 10
+)
+
+// WriteTenantState writes <state>/tenants/<name>/core.json durably.
+func WriteTenantState(stateDir, tenant string, b []byte) error {
+	if !tenantRe.MatchString(tenant) || len(b) > MaxTenantState {
+		return errors.New("tenant state: bad name or too large")
+	}
+	dir := filepath.Join(stateDir, "tenants", tenant)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	return writeAtomic(dir, "core.json", b)
+}
+
+// ReadTenantState reads it; a missing file is os.ErrNotExist.
+func ReadTenantState(stateDir, tenant string) ([]byte, error) {
+	if !tenantRe.MatchString(tenant) {
+		return nil, errors.New("tenant state: bad name")
+	}
+	return readCapped(filepath.Join(stateDir, "tenants", tenant, "core.json"), MaxTenantState)
+}
+
+// WriteRunState writes <state>/run.json durably.
+func WriteRunState(stateDir string, b []byte) error {
+	if len(b) > MaxRunState {
+		return errors.New("run state too large")
+	}
+	return writeAtomic(stateDir, "run.json", b)
+}
+
+// ReadRunState reads it; a missing file is os.ErrNotExist.
+func ReadRunState(stateDir string) ([]byte, error) {
+	return readCapped(filepath.Join(stateDir, "run.json"), MaxRunState)
 }

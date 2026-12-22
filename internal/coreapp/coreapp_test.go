@@ -1,0 +1,557 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package coreapp
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net"
+	"net/http/httptest"
+	netmail "net/mail"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/al-maisan/anarchy/internal/booking"
+	"github.com/al-maisan/anarchy/internal/buildinfo"
+	"github.com/al-maisan/anarchy/internal/caldav"
+	"github.com/al-maisan/anarchy/internal/config"
+	"github.com/al-maisan/anarchy/internal/core"
+	"github.com/al-maisan/anarchy/internal/keys"
+	"github.com/al-maisan/anarchy/internal/mail"
+	"github.com/al-maisan/anarchy/internal/slotenc"
+	"github.com/al-maisan/anarchy/internal/slots"
+	"github.com/al-maisan/anarchy/internal/syncapi"
+)
+
+const anna = "anna-k7q2x9"
+
+// fakeCal is one tenant's bookings collection; its busy calendar is empty.
+type fakeCal struct {
+	objs  map[string]string
+	down  bool
+	reads int
+}
+
+func (f *fakeCal) Query(_ context.Context, c string, from, to time.Time) ([]caldav.Event, error) {
+	f.reads++
+	if f.down {
+		return nil, errors.New("down")
+	}
+	if c != anna+"/bookings" {
+		return nil, nil
+	}
+	var out []caldav.Event
+	for _, d := range f.objs {
+		evs, err := caldav.ParseCalendar(d)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, evs...)
+	}
+	return out, nil
+}
+
+func (f *fakeCal) Get(_ context.Context, _, name string) (*caldav.Object, error) {
+	if d, ok := f.objs[name]; ok {
+		return &caldav.Object{Data: d, ETag: `"1"`}, nil
+	}
+	return nil, caldav.ErrNotFound
+}
+
+func (f *fakeCal) Put(_ context.Context, _, name, data, ifMatch string) (string, error) {
+	if _, ok := f.objs[name]; ok && ifMatch == "" {
+		return "", caldav.ErrPrecondition
+	}
+	f.objs[name] = data
+	return `"2"`, nil
+}
+
+type relay struct {
+	mails   []string
+	to      []string
+	check   func()
+	unknown int // the first sends get an unknown outcome
+}
+
+func (r *relay) Send(_ context.Context, _, to string, msg []byte) (mail.Outcome, error) {
+	if r.check != nil {
+		r.check()
+	}
+	r.mails, r.to = append(r.mails, decoded(string(msg))), append(r.to, to)
+	if r.unknown > 0 {
+		r.unknown--
+		return mail.Unknown, nil
+	}
+	return mail.Accepted, nil
+}
+
+type dns struct{}
+
+func (dns) LookupMX(context.Context, string) ([]*net.MX, error) {
+	return []*net.MX{{Host: "mx.example.net", Pref: 1}}, nil
+}
+func (dns) LookupHost(context.Context, string) ([]string, error) { return []string{"192.0.2.1"}, nil }
+
+func decoded(msg string) string {
+	m, err := netmail.ReadMessage(strings.NewReader(msg))
+	if err != nil {
+		return "unreadable"
+	}
+	_, params, _ := mime.ParseMediaType(m.Header.Get("Content-Type"))
+	r := multipart.NewReader(m.Body, params["boundary"])
+	out := ""
+	for {
+		p, err := r.NextPart()
+		if err != nil {
+			return out
+		}
+		b, _ := io.ReadAll(p)
+		if p.Header.Get("Content-Transfer-Encoding") == "base64" {
+			b, _ = base64.StdEncoding.DecodeString(strings.ReplaceAll(string(b), "\r\n", ""))
+		}
+		out += string(b)
+	}
+}
+
+// rig is core with a real sync API (the api's store behind it), a fake
+// CalDAV and a fake relay.
+type rig struct {
+	app   *App
+	api   *syncapi.Store
+	cal   *fakeCal
+	relay *relay
+	now   time.Time
+}
+
+var syncKey = bytes.Repeat([]byte{7}, 32)
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	g := &rig{api: syncapi.NewStore(), cal: &fakeCal{objs: map[string]string{}}, relay: &relay{},
+		now: time.Now().UTC()}
+	srv, err := syncapi.NewServer(syncKey, g.api, buildinfo.Info{Version: "v1", Commit: "abc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	dir := t.TempDir()
+	sc, err := syncapi.NewClient(strings.TrimPrefix(ts.URL, "http://"), syncKey, syncapi.NewCounter(filepath.Join(dir, "sync-counter")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nm, _ := keys.NewNoMail(make([]byte, 32))
+	var days [7][][2]int
+	for i := range days {
+		days[i] = [][2]int{{0, 24 * 60}}
+	}
+	set := config.Settings{Title: "Office hours", DisplayName: "Anna", TimeZone: "UTC", NoticeAddress: "anna@example.org"}
+	ten := &Tenant{Name: anna, Settings: set, Cal: g.cal, Book: booking.Tenant{
+		Name: anna, Title: set.Title, DisplayName: set.DisplayName, Sender: "booking@example.org",
+		Busy: anna + "/calendar", Bookings: anna + "/bookings",
+		Params:          slots.Params{Loc: time.UTC, Days: days, Slot: 30 * time.Minute, MinNotice: time.Hour, Horizon: 2 * 24 * time.Hour},
+		ConfirmLifetime: 30 * time.Minute, Masters: keys.Masters{1: make([]byte, 32)}, Epoch: 1}}
+	broken := &Tenant{Name: "bob-a1b2c3", Err: errors.New("bad file")}
+	g.app = &App{StateDir: dir, BaseURL: "https://book.example.org", IDDomain: "mail.example.org", Refresh: 5 * time.Minute,
+		Tenants: []*Tenant{ten, broken}, Sync: sc, Relay: g.relay, DNS: dns{}, NoMail: nm,
+		Now: func() time.Time { return g.now }, NewID: keys.NewRequestID, Log: io.Discard}
+	return g
+}
+
+func (g *rig) run(t *testing.T) {
+	t.Helper()
+	rep, err := g.app.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(rep.PhasesOrder, ",") != "pull,turns,push,send" || rep.PullErr != nil || rep.TurnErrs != 0 || rep.PushErr != nil || rep.SendErr != nil {
+		t.Fatalf("run: %+v", rep)
+	}
+}
+
+func (g *rig) data(t *testing.T) (syncapi.TenantState, slotenc.Encoded, map[string]any) {
+	t.Helper()
+	st, pub, ok := g.api.Tenant(anna)
+	if !ok || pub == nil {
+		t.Fatal("no data in the api")
+	}
+	var d struct {
+		Slots  slotenc.Encoded `json:"slots"`
+		Config map[string]any  `json:"config"`
+	}
+	if err := json.Unmarshal(pub.Data, &d); err != nil {
+		t.Fatal(err)
+	}
+	return st, d.Slots, d.Config
+}
+
+var confirmRe = regexp.MustCompile(`/` + anna + `/confirm#t=([0-9a-f-]{36}\.[A-Za-z0-9_-]{43})`)
+
+// The whole flow through the real parts: slots and public config pushed,
+// a booking pulled, its ID pushed before its confirm mail, the confirm
+// pulled, the event written, the mails sent, the slot gone from the page.
+func TestEndToEnd(t *testing.T) {
+	g := newRig(t)
+	g.run(t)
+	st, enc, cfg := g.data(t)
+	if st.GeneratedAt != g.now.UnixMilli() || len(st.Paused) != 0 {
+		t.Errorf("summary state %+v", st)
+	}
+	want := map[string]any{"title": "Office hours", "display_name": "Anna", "time_zone": "UTC", "privacy_host": "", "keep_days": 0.0}
+	if len(cfg) != len(want) {
+		t.Errorf("config %v", cfg)
+	}
+	for k, v := range want {
+		if cfg[k] != v {
+			t.Errorf("config %s = %v, want %v", k, cfg[k], v)
+		}
+	}
+	if bst, _, ok := g.api.Tenant("bob-a1b2c3"); !ok || strings.Join(bst.Paused, ",") != PauseConfig {
+		t.Errorf("broken tenant: %+v", bst)
+	}
+	ids, err := enc.Expand()
+	if err != nil || len(ids) == 0 {
+		t.Fatalf("slots %v %v", ids, err)
+	}
+	slot := ids[0]
+	nonce, _ := syncapi.NewNonce()
+	if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeBook, Tenant: anna, Nonce: nonce, ID: "0f8fad5b-d9cb-469f-a165-70867728950e",
+		Slot: slot, Name: "Guest", Email: "guest@example.net"}); err != nil {
+		t.Fatal(err)
+	}
+	var id string
+	g.relay.check = func() { // the api must know the ID before the mail with its link goes out
+		if id == "" || !g.api.Known(anna, id) {
+			t.Error("confirm mail sent before the api knew the request ID")
+		}
+	}
+	g.now = g.now.Add(time.Minute)
+	ids0, _ := booking.Known(mustStore(t, g), g.now, time.Hour, 10)
+	if len(ids0) != 0 {
+		t.Fatal("requests before the pull")
+	}
+	// The ID is made in the turn: read it there, before the send phase.
+	g.app.NewID = func() (string, error) {
+		var err error
+		id, err = keys.NewRequestID()
+		return id, err
+	}
+	g.run(t)
+	if len(g.relay.mails) != 1 || g.relay.to[0] != "guest@example.net" {
+		t.Fatalf("mails %v", g.relay.to)
+	}
+	m := confirmRe.FindStringSubmatch(g.relay.mails[0])
+	if m == nil || !strings.HasPrefix(m[1], id) {
+		t.Fatalf("no confirm link for %s:\n%s", id, g.relay.mails[0])
+	}
+	g.relay.check = nil
+	nonce, _ = syncapi.NewNonce()
+	if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeConfirm, Tenant: anna, Nonce: nonce, Token: m[1]}); err != nil {
+		t.Fatal(err)
+	}
+	g.now = g.now.Add(time.Minute)
+	g.run(t)
+	if _, ok := g.cal.objs[id+".ics"]; !ok {
+		t.Fatal("no event written")
+	}
+	if len(g.relay.mails) != 3 || g.relay.to[1] != "guest@example.net" || g.relay.to[2] != "anna@example.org" ||
+		!strings.Contains(g.relay.mails[1], "METHOD:REQUEST") {
+		t.Fatalf("mails after booking: %v", g.relay.to)
+	}
+	_, enc, _ = g.data(t)
+	if enc.Has(slot) {
+		t.Error("the booked slot is still offered")
+	}
+	if g.api.Known(anna, id) {
+		t.Error("a booked request is still a known ID (no cancel yet)")
+	}
+}
+
+func mustStore(t *testing.T, g *rig) *core.Store {
+	t.Helper()
+	s, err := core.OpenStore(g.app.StateDir, anna)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// countSync counts the data pushes.
+type countSync struct {
+	Sync
+	pushes int
+}
+
+func (c *countSync) Push(ctx context.Context, p *syncapi.Public) error {
+	c.pushes++
+	return c.Sync.Push(ctx, p)
+}
+
+// A tenant's data is pushed when it changed or the api lacks it (after a
+// restart); the slot refresh runs when due, not on every run.
+func TestPushWhenChanged(t *testing.T) {
+	g := newRig(t)
+	cs := &countSync{Sync: g.app.Sync}
+	g.app.Sync = cs
+	g.run(t)
+	if cs.pushes != 1 || g.cal.reads != 2 {
+		t.Fatalf("first run: %d pushes, %d reads", cs.pushes, g.cal.reads)
+	}
+	g.now = g.now.Add(time.Minute)
+	g.run(t)
+	if cs.pushes != 1 || g.cal.reads != 2 {
+		t.Fatalf("nothing changed: %d pushes, %d reads", cs.pushes, g.cal.reads)
+	}
+	// An api restart: same address, empty store.
+	g2 := newRig(t)
+	g.app.Sync, g.api = &countSync{Sync: g2.app.Sync}, g2.api
+	cs = g.app.Sync.(*countSync)
+	g.run(t)
+	if cs.pushes != 1 {
+		t.Fatalf("after an api restart: %d pushes", cs.pushes)
+	}
+	if _, pub, _ := g.api.Tenant(anna); pub == nil {
+		t.Fatal("no data after the restart")
+	}
+	// The refresh is due and a new event takes the first slot: pushed.
+	_, enc, _ := g.data(t)
+	ids, _ := enc.Expand()
+	start, _, _ := slotenc.Parse(ids[0])
+	g.cal.objs["x.ics"] = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:x\r\nDTSTAMP:20260101T000000Z\r\nDTSTART:" +
+		start.Format("20060102T150405Z") + "\r\nDTEND:" + start.Add(30*time.Minute).Format("20060102T150405Z") + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+	g.now = g.now.Add(5 * time.Minute)
+	g.run(t)
+	if _, enc, _ = g.data(t); g.cal.reads != 4 || cs.pushes != 2 || enc.Has(ids[0]) {
+		t.Fatalf("refresh due: %d reads, %d pushes", g.cal.reads, cs.pushes)
+	}
+}
+
+// CalDAV down: the turn fails, the old slots stay with their time (the
+// page goes stale by the api's rule); an unexpanded answer pauses the page
+// with no slots.
+func TestRefreshFaults(t *testing.T) {
+	g := newRig(t)
+	g.run(t)
+	st0, _, _ := g.data(t)
+	g.cal.down = true
+	g.now = g.now.Add(6 * time.Minute)
+	rep, _ := g.app.Run(context.Background())
+	if rep.TurnErrs != 1 || rep.PushErr != nil {
+		t.Fatalf("down: %+v", rep)
+	}
+	if st, _, _ := g.data(t); st.GeneratedAt != st0.GeneratedAt {
+		t.Error("generated_at moved without a refresh")
+	}
+	g.cal.down = false
+	g.app.Tenants[0].Cal = noExpand{g.cal}
+	g.run(t)
+	st, enc, _ := g.data(t)
+	if strings.Join(st.Paused, ",") != slots.PauseNoExpand || len(enc.Runs) != 0 || st.GeneratedAt != g.now.UnixMilli() {
+		t.Errorf("not expanded: %+v %+v", st, enc)
+	}
+	g.app.Tenants[0].Cal = g.cal
+	g.now = g.now.Add(6 * time.Minute)
+	g.run(t)
+	if st, enc, _ := g.data(t); len(st.Paused) != 0 || len(enc.Runs) == 0 {
+		t.Errorf("pause not cleared: %+v", st)
+	}
+}
+
+type noExpand struct{ *fakeCal }
+
+func (noExpand) Query(context.Context, string, time.Time, time.Time) ([]caldav.Event, error) {
+	return nil, caldav.ErrNotExpanded
+}
+
+// The turn order starts one tenant later each run; a broken tenant gets no
+// turn and its entries wait (they are not dropped as unknown).
+func TestRotateAndBroken(t *testing.T) {
+	g := newRig(t)
+	var order []string
+	var all []*Tenant
+	for _, n := range []string{"aaa-111111", "bbb-222222", "ccc-333333"} {
+		c := &fakeCal{objs: map[string]string{}}
+		tn := *g.app.Tenants[0]
+		tn.Name, tn.Cal = n, c
+		tn.Book.Name, tn.Book.Busy, tn.Book.Bookings = n, n+"/calendar", n+"/bookings"
+		all = append(all, &tn)
+	}
+	g.app.Tenants = append(all, g.app.Tenants[1]) // + the broken one
+	for i := 0; i < 4; i++ {
+		if _, err := g.app.Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		order = append(order, g.app.order[0].Name)
+	}
+	if strings.Join(order, ",") != "aaa-111111,bbb-222222,ccc-333333,aaa-111111" {
+		t.Errorf("first tenant per run: %v", order)
+	}
+	nonce, _ := syncapi.NewNonce()
+	if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeConfirm, Tenant: "bob-a1b2c3", Nonce: nonce,
+		Token: formOnlyToken()}); err != nil {
+		t.Fatal(err)
+	}
+	rep, _ := g.app.Run(context.Background())
+	w, _, _ := g.app.intake.Waiting()
+	if rep.Pull.Added != 1 || rep.Pull.Unusable != 0 || len(w["bob-a1b2c3"]) != 1 {
+		t.Errorf("broken tenant's entry: %+v, waiting %d", rep.Pull, len(w["bob-a1b2c3"]))
+	}
+}
+
+// One tenant's unreadable state stops neither the push nor the mails of
+// the others (design 3.16).
+func TestBrokenStateIsolated(t *testing.T) {
+	g := newRig(t)
+	other := *g.app.Tenants[0]
+	other.Name, other.Cal = "zed-999999", &fakeCal{objs: map[string]string{}}
+	other.Book.Name, other.Book.Busy, other.Book.Bookings = other.Name, other.Name+"/calendar", other.Name+"/bookings"
+	g.app.Tenants = append(g.app.Tenants, &other)
+	g.run(t)
+	_, enc, _ := g.data(t)
+	ids, _ := enc.Expand()
+	nonce, _ := syncapi.NewNonce()
+	if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeBook, Tenant: anna, Nonce: nonce, ID: "0f8fad5b-d9cb-469f-a165-70867728950e",
+		Slot: ids[0], Name: "Guest", Email: "guest@example.net"}); err != nil {
+		t.Fatal(err)
+	}
+	bad := filepath.Join(g.app.StateDir, "tenants", other.Name, "requests", "0f8fad5b-d9cb-469f-a165-70867728950e.json")
+	if err := os.WriteFile(bad, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.now = g.now.Add(time.Minute)
+	rep, err := g.app.Run(context.Background())
+	if err != nil || rep.PushErr != nil || rep.SendErr != nil || len(g.relay.mails) != 1 {
+		t.Errorf("run %+v %v, %d mails", rep, err, len(g.relay.mails))
+	}
+}
+
+// A tenant without entries gets no turn before its refresh is due: its
+// state is not even read.
+func TestTurnOnlyWhenDue(t *testing.T) {
+	g := newRig(t)
+	g.run(t)
+	bad := filepath.Join(g.app.StateDir, "tenants", anna, "requests", "0f8fad5b-d9cb-469f-a165-70867728950e.json")
+	if err := os.WriteFile(bad, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.now = g.now.Add(4 * time.Minute)
+	if rep, _ := g.app.Run(context.Background()); rep.TurnErrs != 0 {
+		t.Errorf("not due, no entries: a turn ran (%d errors)", rep.TurnErrs)
+	}
+	g.now = g.now.Add(time.Minute)
+	if rep, _ := g.app.Run(context.Background()); rep.TurnErrs != 1 {
+		t.Errorf("due: no turn (%d errors)", rep.TurnErrs)
+	}
+}
+
+// formOnlyToken has the form of a confirm token (a request ID, a dot, 43
+// base64url characters) and verifies for no key.
+func formOnlyToken() string {
+	id, _ := keys.NewRequestID()
+	return id + "." + strings.Repeat("A", 43)
+}
+
+// Entries the machine cannot apply yet (cancel, reschedule, never-mail)
+// are dropped: more junk of each kind than incoming/ holds for a tenant
+// neither stays there nor blocks a booking.
+func TestJunkEntriesDropped(t *testing.T) {
+	for _, typ := range []string{syncapi.TypeCancel, syncapi.TypeReschedule, syncapi.TypeNoMail} {
+		t.Run(typ, func(t *testing.T) {
+			g := newRig(t)
+			g.run(t)
+			for n := 0; n < 220; {
+				for i := 0; i < syncapi.BacklogPerTenant && n < 220; i, n = i+1, n+1 {
+					nonce, _ := syncapi.NewNonce()
+					e := &syncapi.Entry{Type: typ, Tenant: anna, Nonce: nonce, Token: formOnlyToken()}
+					if typ == syncapi.TypeNoMail {
+						e.Token = strings.Repeat("0", 64) + "." + strings.Repeat("A", 43)
+					}
+					if typ == syncapi.TypeReschedule {
+						e.Slot = "2030-01-01T09:00Z/30"
+					}
+					if err := g.api.Add(e); err != nil {
+						t.Fatal(err)
+					}
+				}
+				g.now = g.now.Add(time.Second)
+				g.run(t)
+			}
+			w, _, _ := g.app.intake.Waiting()
+			if len(w[anna]) != 0 {
+				t.Fatalf("%d junk copies wait in incoming/", len(w[anna]))
+			}
+			_, enc, _ := g.data(t)
+			ids, _ := enc.Expand()
+			nonce, _ := syncapi.NewNonce()
+			if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeBook, Tenant: anna, Nonce: nonce, ID: "0f8fad5b-d9cb-469f-a165-70867728950e",
+				Slot: ids[0], Name: "Guest", Email: "guest@example.net"}); err != nil {
+				t.Fatal(err)
+			}
+			g.run(t)
+			if known, _ := booking.Known(mustStore(t, g), g.now, time.Hour, 10); len(known) != 1 || len(g.relay.mails) != 1 {
+				t.Errorf("booking after the junk: %v, %d mails", known, len(g.relay.mails))
+			}
+		})
+	}
+}
+
+// A tenant whose data push did not happen this run gets no mail: the api
+// may not know its request IDs (design 3.13).
+func TestNoMailWithoutPush(t *testing.T) {
+	g := newRig(t)
+	g.run(t)
+	_, enc, _ := g.data(t)
+	ids, _ := enc.Expand()
+	nonce, _ := syncapi.NewNonce()
+	if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeBook, Tenant: anna, Nonce: nonce, ID: "0f8fad5b-d9cb-469f-a165-70867728950e",
+		Slot: ids[0], Name: "Guest", Email: "guest@example.net"}); err != nil {
+		t.Fatal(err)
+	}
+	g.relay.check = func() {
+		t.Error("mail sent")
+	}
+	// The turn makes the request; core.json goes bad before the push.
+	g.app.NewID = func() (string, error) {
+		os.WriteFile(filepath.Join(g.app.StateDir, "tenants", anna, "core.json"), []byte("{"), 0o600)
+		return keys.NewRequestID()
+	}
+	g.now = g.now.Add(time.Minute)
+	if rep, _ := g.app.Run(context.Background()); rep.PushErr != nil || len(g.relay.mails) != 0 {
+		t.Errorf("run %+v, %d mails", rep, len(g.relay.mails))
+	}
+}
+
+// A run whose data push was not needed (nothing changed) still sends: here
+// the second try of a mail whose first answer was lost.
+func TestSendWithUnchangedData(t *testing.T) {
+	g := newRig(t)
+	cs := &countSync{Sync: g.app.Sync}
+	g.app.Sync = cs
+	g.run(t)
+	_, enc, _ := g.data(t)
+	ids, _ := enc.Expand()
+	nonce, _ := syncapi.NewNonce()
+	if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeBook, Tenant: anna, Nonce: nonce, ID: "0f8fad5b-d9cb-469f-a165-70867728950e",
+		Slot: ids[0], Name: "Guest", Email: "guest@example.net"}); err != nil {
+		t.Fatal(err)
+	}
+	g.relay.unknown = 1
+	g.now = g.now.Add(time.Second)
+	g.run(t)
+	pushes := cs.pushes
+	g.now = g.now.Add(time.Minute)
+	g.run(t)
+	if cs.pushes != pushes || len(g.relay.mails) != 2 {
+		t.Errorf("%d pushes (want %d), %d mails (want 2)", cs.pushes, pushes, len(g.relay.mails))
+	}
+}

@@ -40,16 +40,17 @@ func TestExampleFilesystemFits(t *testing.T) {
 	// Every file kind on the state filesystem, at its cap.
 	requests := disk(tenants*defaultStateQuota, maxRequestFile)
 	junk := disk(maxIncoming, syncapi.MaxEntry) + disk(1, maxSeenFile) + disk(1, maxUnusableLog)
-	small := disk(1, maxDayFile) + disk(2, block) // intake-day.json; the sync counter and the lock
-	dirs := disk(3+2*tenants, 16<<10)             // root, incoming/, tenants/; per tenant its dir and requests/
-	temp := disk(1, maxSeenFile)                  // one writeAtomic copy in flight, of the largest file
+	small := disk(1, maxDayFile) + disk(2, block) + disk(1, MaxRunState) // intake-day.json; the sync counter and the lock; run.json
+	tenantState := disk(tenants, MaxTenantState)                         // tenants/<name>/core.json
+	dirs := disk(3+2*tenants, 16<<10)                                    // root, incoming/, tenants/; per tenant its dir and requests/
+	temp := disk(1, maxSeenFile)                                         // one writeAtomic copy in flight, of the largest file
 	// ext4's own share (journal, inode tables, bitmaps); measured 47 MB
 	// on a 1536 MB image with 40,000 inodes.
 	usable := mb<<20 - (64<<20 + n*256)
-	if need := requests + junk + small + dirs + temp; need > usable*8/10 {
+	if need := requests + junk + small + tenantState + dirs + temp; need > usable*8/10 {
 		t.Errorf("space: %d MB needed, %d MB at the 80 %% alert", need>>20, usable*8/10>>20)
 	}
-	if need := int64(tenants*defaultStateQuota+maxIncoming) + 3 + 3 + 2*tenants + 1; need > n*8/10 {
+	if need := int64(tenants*defaultStateQuota+maxIncoming) + 3 + 4 + tenants + 2*tenants + 1; need > n*8/10 {
 		t.Errorf("inodes: %d needed, %d at the 80 %% alert", need, n*8/10)
 	}
 	if junk > mb<<20/4 {
@@ -67,6 +68,8 @@ func TestEveryStateFileCounted(t *testing.T) {
 		`writeAtomic(in.stateDir, "seen.json", b)`,         // maxSeenFile
 		`writeAtomic(in.stateDir, "unusable.log", []byte(`, // maxUnusableLog
 		`os.OpenFile(path, os.O_RDWR|os.O_CREATE|`,         // the lock, empty
+		`writeAtomic(dir, "core.json", b)`,                 // tenants/<name>/core.json: MaxTenantState
+		`writeAtomic(stateDir, "run.json", b)`,             // MaxRunState
 		`writeAtomic(dir, name string`,                     // writeAtomic itself
 		`os.CreateTemp(dir, "."+name+".tmp-*")`,            // its temp copy
 		`os.OpenFile(path, os.O_RDONLY|`,                   // readCapped

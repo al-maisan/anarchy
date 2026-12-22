@@ -228,6 +228,46 @@ func (c *Client) Push(ctx context.Context, p *Public) error {
 	return err
 }
 
+// PushSummary sends the summary and returns the tenants the api holds no
+// data for. A name that was not in the summary, or a malformed answer, is
+// an error.
+func (c *Client) PushSummary(ctx context.Context, p *Public) ([]string, error) {
+	if p.Kind != "summary" {
+		return nil, errors.New("not a summary")
+	}
+	p.V = Format
+	if err := p.check(); err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(p)
+	if err != nil {
+		return nil, err
+	}
+	out, err := c.do(ctx, http.MethodPut, "/sync/public", b, maxSmallResp)
+	if err != nil {
+		return nil, err
+	}
+	return decodeSummaryReply(out, p)
+}
+
+func decodeSummaryReply(b []byte, p *Public) ([]string, error) {
+	var r SummaryReply
+	if err := decodeStrict(b, &r); err != nil || r.V != Format || r.NoData == nil || len(r.NoData) > len(p.Tenants) {
+		return nil, errors.New("summary: malformed answer")
+	}
+	in := make(map[string]bool, len(p.Tenants))
+	for _, t := range p.Tenants {
+		in[t.Name] = true
+	}
+	for _, n := range r.NoData {
+		if !in[n] {
+			return nil, errors.New("summary: answer names an unknown tenant")
+		}
+		delete(in, n) // each name once
+	}
+	return r.NoData, nil
+}
+
 // GetVersion asks for the api's version and commit.
 func (c *Client) GetVersion(ctx context.Context) (*Version, error) {
 	b, err := c.do(ctx, http.MethodGet, "/sync/version", nil, maxSmallResp)

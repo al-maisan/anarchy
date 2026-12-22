@@ -43,13 +43,17 @@ const (
 	// It stops and the operator is alerted; for a confirm mail the request
 	// ends (design 3.13). A 5xx earlier in the session is Retry.
 	Failed
+	// Deferred: a 4xx to RCPT TO or to the end of DATA: the relay works but
+	// puts off this one mail. Not counted; tried again in the next run, and
+	// the other mails go on (a Retry ends the send phase).
+	Deferred
 )
 
 // Counts reports whether an outcome counts against the mail budgets.
 func (o Outcome) Counts() bool { return o == Accepted || o == Unknown }
 
 func (o Outcome) String() string {
-	return [...]string{"accepted", "unknown", "retry", "failed"}[o]
+	return [...]string{"accepted", "unknown", "retry", "failed", "deferred"}[o]
 }
 
 // Backoff is the wait before trying a mail again after its n-th unknown
@@ -106,14 +110,17 @@ const (
 // classify maps an error to an outcome. Only a 5xx to RCPT TO or to the
 // end of DATA refuses that mail (Failed); a 5xx earlier in the session is
 // a fault of the relay or of our config, not of the mail: Retry, and the
-// "SMTP down" alert fires on it (design 3.13). With the
-// body written, a lost answer is Unknown.
+// "SMTP down" alert fires on it (design 3.13). A 4xx to RCPT TO or to the
+// end of DATA puts off that mail only (Deferred); earlier it is Retry. With
+// the body written, a lost answer is Unknown.
 func classify(err error, stage int) Outcome {
 	var tp *textproto.Error
 	if errors.As(err, &tp) {
 		switch {
 		case tp.Code >= 500 && stage != stageSession:
 			return Failed
+		case tp.Code >= 400 && stage != stageSession:
+			return Deferred
 		case tp.Code >= 400:
 			return Retry
 		}

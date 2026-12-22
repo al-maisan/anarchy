@@ -305,6 +305,14 @@ func jsonObject(b json.RawMessage, max int) bool {
 	return len(b) >= 2 && len(b) <= max && b[0] == '{' && json.Valid(b)
 }
 
+// SummaryReply is the answer to a summary push: the tenants whose data
+// the api does not hold (after an api restart: all), so core pushes their
+// data in the same run (design 3.9).
+type SummaryReply struct {
+	V      string   `json:"v"`
+	NoData []string `json:"no_data"`
+}
+
 // Version is the answer of GET /sync/version.
 type Version struct {
 	V       string `json:"v"`

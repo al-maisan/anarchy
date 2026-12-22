@@ -21,9 +21,10 @@ const (
 type DomainResult int
 
 const (
-	DomainOK    DomainResult = iota // an MX, or else an A/AAAA record
-	DomainNone                      // "no such name": the request is skipped
-	DomainRetry                     // a time-out or another error: tried again on a later run
+	DomainOK      DomainResult = iota // an MX, or else an A/AAAA record
+	DomainNone                        // "no such name": the request is skipped
+	DomainRetry                       // a time-out or another error: tried again on a later run
+	DomainSkipped                     // not checked: the caller's budget ran out first (no try)
 )
 
 // Resolver is what the check needs (net.Resolver has it).
@@ -61,7 +62,8 @@ func checkOne(ctx context.Context, r Resolver, domain string) DomainResult {
 }
 
 // CheckDomains checks each domain once, with at most DNSWorkers lookups at
-// a time and DNSBudget in all; a domain not reached in time is DomainRetry.
+// a time and DNSBudget (or ctx's deadline, if sooner) in all; a domain not
+// reached, or cut, by that budget is DomainSkipped.
 func CheckDomains(ctx context.Context, r Resolver, domains []string) map[string]DomainResult {
 	out := make(map[string]DomainResult, len(domains))
 	var mu sync.Mutex
@@ -74,9 +76,12 @@ func CheckDomains(ctx context.Context, r Resolver, domains []string) map[string]
 		go func() {
 			defer wg.Done()
 			for d := range jobs {
-				res := DomainRetry
+				res := DomainSkipped
 				if ctx.Err() == nil {
 					res = checkOne(ctx, r, d)
+				}
+				if res == DomainRetry && ctx.Err() != nil {
+					res = DomainSkipped // cut by the budget, not by the name's own time-out
 				}
 				mu.Lock()
 				out[d] = res

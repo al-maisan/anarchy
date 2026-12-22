@@ -135,8 +135,9 @@ func (s *Store) ack(hashes []string) {
 }
 
 // setSummary replaces the tenant set and their states at once; a tenant
-// that left is dropped with its inbox and data.
-func (s *Store) setSummary(p *Public, at time.Time) {
+// that left is dropped with its inbox and data. It returns the tenants
+// that have no data yet (all of them after an api restart), in order.
+func (s *Store) setSummary(p *Public, at time.Time) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tenants := map[string]*tenantBox{}
@@ -159,6 +160,13 @@ func (s *Store) setSummary(p *Public, at time.Time) {
 		s.next = 0
 	}
 	s.coreTime, s.pushedAt = p.CoreTime, at
+	noData := []string{}
+	for _, n := range order {
+		if tenants[n].public == nil {
+			noData = append(noData, n)
+		}
+	}
+	return noData
 }
 
 // setTenant replaces one tenant's data at once.
@@ -346,7 +354,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if p.Kind == "summary" {
-			s.store.setSummary(&p, time.Now())
+			reply(w, http.StatusOK, SummaryReply{V: Format, NoData: s.store.setSummary(&p, time.Now())})
+			return
 		} else if s.store.setTenant(&p) != nil {
 			fail(w, http.StatusNotFound, "unknown_tenant")
 			return

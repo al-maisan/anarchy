@@ -120,6 +120,42 @@ func ExpiredText(title, pageURL string) (Text, error) {
 	}, nil
 }
 
+// TakenText tells the guest that the confirmed time was booked by someone
+// else in the meantime (design 3.5 step 3).
+func TakenText(title string, s Slot, pageURL string) (Text, error) {
+	if err := links(pageURL); err != nil {
+		return Text{}, err
+	}
+	return Text{
+		Subject: "No longer available: " + title,
+		Body:    "The time you confirmed is no longer available, so nothing was booked:\n\n  " + title + "\n  " + s.String() + "\n\nTo book, please choose another time:\n  " + pageURL + "\n",
+	}, nil
+}
+
+// FailedText tells the guest that the booking could not be made (the
+// calendar could not be written in time, design 3.5 step 3).
+func FailedText(title string, s Slot, pageURL string) (Text, error) {
+	if err := links(pageURL); err != nil {
+		return Text{}, err
+	}
+	return Text{
+		Subject: "Not booked: " + title,
+		Body:    "Your booking could not be made, so nothing was booked:\n\n  " + title + "\n  " + s.String() + "\n\nPlease try again later:\n  " + pageURL + "\n",
+	}, nil
+}
+
+// ReplacedText answers a confirm link of a request that a newer request
+// from the same address replaced (design 3.5 step 2).
+func ReplacedText(title, pageURL string) (Text, error) {
+	if err := links(pageURL); err != nil {
+		return Text{}, err
+	}
+	return Text{
+		Subject: "Link replaced: " + title,
+		Body:    "The link you used was replaced by a newer request from your address, so nothing was booked with it.\n\nPlease use the link in the newest mail, or choose a time again:\n  " + pageURL + "\n",
+	}, nil
+}
+
 // EventText is the summary and description of a booking event (design 3.5
 // step 4): the summary is the page title only, the guest's data is in the
 // description (the iCalendar writer escapes it).

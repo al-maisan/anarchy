@@ -107,7 +107,17 @@ paths:
                 - $ref: "#/components/schemas/TenantData"
               discriminator: { propertyName: kind }
       responses:
-        "200": { $ref: "#/components/responses/Ok" }
+        "200":
+          description: |
+            Accepted. A summary is answered with SummaryReply (the tenants
+            whose data the api does not hold, so core pushes their data in the
+            same run); tenant data is answered with Ok.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/SummaryReply"
+                  - { type: object, additionalProperties: false, required: [v], properties: { v: { const: "1" } } }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Auth" }
         "404":
@@ -358,6 +368,23 @@ components:
           maxItems: 1000
           description: SHA-256 (hex) of the entry bytes, as core computed them.
           items: { type: string, pattern: "^[0-9a-f]{64}$" }
+
+    SummaryReply:
+      type: object
+      additionalProperties: false
+      required: [v, no_data]
+      description: |
+        The answer to a summary: the tenants of that summary, in its order,
+        that have no data in the api (all of them after an api restart).
+        Core refuses an answer with a name that was not in the summary, a
+        name twice, or more names than the summary had.
+      properties:
+        v: { const: "1" }
+        no_data:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          items: { $ref: "#/components/schemas/TenantName" }
 
     Summary:
       type: object

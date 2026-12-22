@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
 #
 # anarchy-core (design 3.5, 3.12, 3.16): a oneshot started by
-# anarchy-core.timer. The `anarchy core` subcommand comes with issue #12;
-# these settings follow the design. Its state lives on its own small
+# anarchy-core.timer; the main config is /etc/anarchy/anarchy.toml, the
+# tenant files /etc/anarchy/tenants/. Its state lives on its own small
 # filesystem (var-lib-anarchy.mount).
 [Unit]
 Description=anarchy-core run
