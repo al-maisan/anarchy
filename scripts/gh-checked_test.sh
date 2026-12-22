@@ -11,7 +11,7 @@ export ANARCHY_GATE_DIR="$tmp/gate"
 mkdir -m 700 "$ANARCHY_GATE_DIR"
 (
 	umask 077
-	printf 'secret[- ]?word\n' >"$ANARCHY_GATE_DIR/private-words"
+	printf 'secret[- ]?word\n\\bzork\n' >"$ANARCHY_GATE_DIR/private-words"
 	printf 'Quill Zephyrson <qz@example.org>\n' >"$ANARCHY_GATE_DIR/identity"
 	printf '%s\n' 0123456789ABCDEF0123456789ABCDEF01234567 >"$ANARCHY_GATE_DIR/signing-key"
 	printf 'github.com/example-acct/proj\n' >"$ANARCHY_GATE_DIR/module"
@@ -96,7 +96,35 @@ run edit-no-flag refused -- pr edit 5
 run edit-label sent -- pr edit 5 --add-label docs
 run missing-file refused -- pr create --title "x" --body-file "$tmp/none.md"
 run flag-without-file refused -- pr create --title "x" --body-file
-run other-command usage -- api repos
+# A word-start pattern (\bzork) sees a joined short flag's value (#77).
+run joined-b-anchored refused -- pr comment 5 -bzork
+run joined-t-anchored refused -- issue create -tzork -b x
+run joined-db-anchored refused -- pr create -t x -dbzork
+run long-eq-anchored refused -- pr comment 5 --body=zork
+run anchored-clean sent -- pr comment 5 -bpork
+# Reviews, close comments and API calls go through the gate too.
+run review-word refused -- pr review 5 --comment -b "secretword"
+run review-joined refused -- pr review 5 -r -bzork
+run review-file-word refused -- pr review 5 -c -F "$tmp/word.md"
+run review-stdin-word refused "has secretword" -- pr review 5 -c --body-file -
+run review-clean sent -- pr review 5 --comment -b "looks fine"
+run review-approve sent -- pr review 5 --approve
+run review-prompt refused -- pr review 5
+run review-comment-no-body refused -- pr review 5 -c
+run close-word refused -- pr close 5 -c "secretword"
+run close-joined refused -- issue close 5 -czork
+run close-clean sent -- issue close 5 -r completed
+run api-field-word refused -- api repos/o/r/pulls/1/comments -f "body=secretword"
+run api-field-joined refused -- api repos/o/r/pulls/1/comments "-fbody=zork x"
+run api-at-file-word refused -- api repos/o/r/pulls/1/comments -F "body=@$tmp/word.md"
+run api-at-file-long refused -- api repos/o/r/pulls/1/comments --field "body=@$tmp/word.md"
+run api-at-stdin refused "secretword" -- api repos/o/r/pulls/1/comments -F "body=@-"
+run api-input-word refused -- api repos/o/r/pulls/1/reviews --input "$tmp/word.md"
+run api-input-eq-word refused -- api repos/o/r/pulls/1/reviews "--input=$tmp/word.md"
+run api-input-stdin refused "secretword" -- api repos/o/r/pulls/1/reviews --input -
+run api-missing-file refused -- api x -F "body=@$tmp/none.md"
+run api-clean sent -- api repos/o/r/pulls/1/comments -f "body=fine" -F line=3
+run api-get sent -- api repos/o/r
 run release usage -- release create v1
 rm "$ANARCHY_GATE_DIR/private-words"
 run missing-config refused -- pr create --title "x" --body "y"

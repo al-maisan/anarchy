@@ -404,3 +404,79 @@ func FuzzScan(f *testing.F) {
 		}
 	})
 }
+
+// Every flag value is in the text on its own line, so a word-start pattern
+// sees it (#77): joined short flags, grouped flags, long flags with "=".
+func TestGhTextValuesAlone(t *testing.T) {
+	dir := t.TempDir()
+	for _, args := range [][]string{
+		{"pr", "comment", "5", "-bzork"}, {"issue", "create", "-tzork", "-b", "x"}, {"pr", "create", "-t", "x", "-dbzork"},
+		{"pr", "comment", "5", "-b=zork"}, {"pr", "comment", "5", "--body=zork"}, {"pr", "review", "5", "-c", "-bzork"},
+		{"pr", "close", "5", "-czork"}, {"issue", "close", "5", "-rzork"}, {"api", "x", "-fzork"}, {"api", "x", "-Hzork"},
+	} {
+		text, _, err := GhText(args, strings.NewReader(""), dir)
+		if err != nil || !strings.Contains("\n"+text, "\nzork\n") {
+			t.Errorf("%v: err=%v text=%q", args, err, text)
+		}
+	}
+}
+
+// pr review, close and api: what they send is checked, prompts refused.
+func TestGhTextMoreCommands(t *testing.T) {
+	dir := t.TempDir()
+	body := filepath.Join(dir, "b.md")
+	os.WriteFile(body, []byte("from file"), 0o600)
+	for name, tc := range map[string]struct {
+		args []string
+		err  string // "" = accepted
+		has  string
+	}{
+		"review body":         {[]string{"pr", "review", "5", "-c", "-b", "B"}, "", "B"},
+		"review file":         {[]string{"pr", "review", "5", "-r", "--body-file", body}, "", "from file"},
+		"review short file":   {[]string{"pr", "review", "5", "-cF" + body}, "", "from file"},
+		"review approve":      {[]string{"pr", "review", "5", "-a"}, "", ""},
+		"review prompt":       {[]string{"pr", "review", "5"}, "review needs --approve or a body", ""},
+		"review c no body":    {[]string{"pr", "review", "5", "--comment"}, "review needs --approve or a body", ""},
+		"review missing":      {[]string{"pr", "review", "5", "-F", body + ".none"}, "cannot read", ""},
+		"close comment":       {[]string{"pr", "close", "5", "--comment", "C"}, "", "C"},
+		"api field":           {[]string{"api", "x", "-f", "body=B"}, "", "body=B"},
+		"api at file":         {[]string{"api", "x", "-F", "body=@" + body}, "", "from file"},
+		"api at long":         {[]string{"api", "x", "--field=body=@" + body}, "", "from file"},
+		"api joined at":       {[]string{"api", "x", "-Fbody=@" + body}, "", "from file"},
+		"api input":           {[]string{"api", "x", "--input", body}, "", "from file"},
+		"api typed field":     {[]string{"api", "x", "-F", "line=3"}, "", "line=3"},
+		"api at missing":      {[]string{"api", "x", "-F", "body=@" + body + ".none"}, "cannot read", ""},
+		"api at empty":        {[]string{"api", "x", "-F", "body=@"}, "cannot read", ""},
+		"api input dangle":    {[]string{"api", "x", "--input"}, "--input needs a value", ""},
+		"api endpoint create": {[]string{"api", "create"}, "", "create"},
+		"editor anywhere":     {[]string{"pr", "close", "5", "--editor"}, "is not allowed", ""},
+		"unknown":             {[]string{"pr", "merge", "5", "--body", "x"}, "usage", ""},
+		"bare api":            {[]string{"api"}, "", ""},
+	} {
+		text, _, err := GhText(tc.args, strings.NewReader(""), dir)
+		switch {
+		case tc.err == "" && err != nil, tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)):
+			t.Errorf("%s: err=%v, want %q", name, err, tc.err)
+		case !strings.Contains(text, tc.has):
+			t.Errorf("%s: text=%q", name, text)
+		}
+	}
+	// Stdin is copied and the argument points at the copy, so gh sends the
+	// checked text; stdin may be named only once.
+	for in, want := range map[string]string{"body=@-": "body=@", "--input=-": "--input="} {
+		a := []string{"api", "x", "-F", in}
+		if in[0] == '-' {
+			a = []string{"api", "x", in}
+		}
+		text, args, err := GhText(a, strings.NewReader("stdin text"), dir)
+		if err != nil || !strings.Contains(text, "stdin text") || args[len(args)-1] != want+filepath.Join(dir, "body") {
+			t.Errorf("stdin %s: %v %q %v", in, err, text, args)
+		}
+	}
+	if _, _, err := GhText([]string{"api", "x", "-F", "a=@-", "--input", "-"}, strings.NewReader("s"), dir); err == nil || err.Error() != "stdin named twice" {
+		t.Errorf("stdin twice: %v", err)
+	}
+	if !GhKnown([]string{"pr", "review"}) || !GhKnown([]string{"api"}) || GhKnown([]string{"pr", "merge"}) || GhKnown(nil) {
+		t.Error("GhKnown")
+	}
+}

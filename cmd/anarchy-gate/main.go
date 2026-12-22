@@ -5,7 +5,9 @@
 // into the config directory and installs the pre-push hook that runs it.
 //
 //	anarchy-gate pre-push <remote> <url>   (git's pre-push input on stdin)
-//	anarchy-gate gh {pr|issue} {create|edit|comment} [gh args...]
+//	anarchy-gate gh {pr|issue} {create|edit|comment|close} [gh args...]
+//	anarchy-gate gh pr review [gh args...]
+//	anarchy-gate gh api [gh args...]
 package main
 
 import (
@@ -22,13 +24,8 @@ func main() {
 }
 
 func run(args []string, stdin io.Reader, stderr io.Writer) int {
-	if len(args) == 0 || (args[0] != "pre-push" && args[0] != "gh") {
-		fmt.Fprintln(stderr, "usage: anarchy-gate pre-push <remote> <url> | gh {pr|issue} {create|edit|comment} [args...]")
-		return 2
-	}
-	if args[0] == "gh" && (len(args) < 3 || (args[1] != "pr" && args[1] != "issue") ||
-		(args[2] != "create" && args[2] != "edit" && args[2] != "comment")) {
-		fmt.Fprintln(stderr, "usage: anarchy-gate gh {pr|issue} {create|edit|comment} [gh args...]")
+	if len(args) == 0 || (args[0] != "pre-push" && args[0] != "gh") || (args[0] == "gh" && !gate.GhKnown(args[1:])) {
+		fmt.Fprintln(stderr, "usage: anarchy-gate pre-push <remote> <url> | gh "+gate.GhUsage+" [gh args...]")
 		return 2
 	}
 	dir, err := gate.DefaultDir()
