@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -115,6 +116,20 @@ func TestRoundTrip(t *testing.T) {
 	}
 	if err := st.Add(newEntry("bob-a1b2c3", "B")); !errors.Is(err, ErrBacklogFull) {
 		t.Errorf("backlog cap: %v", err)
+	}
+	// Link entries have their own quota: a full book backlog does not stop
+	// them, and a full link backlog does not stop bookings (issue #74).
+	link := func(i int) *Entry {
+		nonce, _ := NewNonce()
+		return &Entry{Type: TypeNoMail, Tenant: "bob-a1b2c3", Nonce: nonce, Token: fmt.Sprintf("%043d", i)}
+	}
+	for i := 0; i < BacklogPerTenant; i++ {
+		if err := st.Add(link(i)); err != nil {
+			t.Fatalf("link %d with a full book backlog: %v", i, err)
+		}
+	}
+	if err := st.Add(link(BacklogPerTenant)); !errors.Is(err, ErrBacklogFull) {
+		t.Errorf("link backlog cap: %v", err)
 	}
 	// Tenant data push: atomic replace, only for a known tenant.
 	td := &Public{Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{"slots":[]}`), Limits: json.RawMessage(`{}`), KnownIDs: []string{uuid}}

@@ -46,6 +46,13 @@ book.example.org {
 		request_header -Upgrade
 		request_header -Connection
 		reverse_proxy unix//run/anarchy/api.sock {
+			# Whole request and answer in Caddy's memory (design 3.15): a
+			# connection to anarchy-api (64 at most) is held only while the
+			# api works, never while a slow client sends or reads. Larger
+			# than max_size above, so every allowed body is read to its end.
+			# A request marked "Incremental: ?1" gets 501.
+			request_buffers 17KB
+			response_buffers 256KB
 			transport http {
 				dial_timeout 2s
 				response_header_timeout 10s

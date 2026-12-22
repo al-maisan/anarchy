@@ -16,7 +16,10 @@ import (
 )
 
 // BacklogPerTenant is how many inbox entries the api keeps per tenant
-// until core pulls and acknowledges them (design 3.18).
+// until core pulls and acknowledges them (design 3.18), for book entries
+// and, separately, for the link entries (confirm, cancel, reschedule,
+// nomail): link posts that need no booking (a made-up nomail token, a
+// known ID with a wrong MAC) cannot crowd out bookings (design 3.4).
 const BacklogPerTenant = 20
 
 // Store is anarchy-api's in-memory state that the sync API reads and
@@ -41,6 +44,7 @@ type tenantBox struct {
 type stored struct {
 	hash  string
 	bytes []byte
+	book  bool
 }
 
 // NewStore returns an empty store: no tenants until core's first summary.
@@ -67,16 +71,19 @@ func (s *Store) Add(e *Entry) error {
 	if !ok {
 		return ErrUnknownTenant
 	}
-	h := Hash(entry)
+	h, book, same := Hash(entry), e.Type == TypeBook, 0
 	for _, e := range t.inbox {
 		if e.hash == h {
 			return nil
 		}
+		if e.book == book {
+			same++
+		}
 	}
-	if len(t.inbox) >= BacklogPerTenant {
+	if same >= BacklogPerTenant {
 		return ErrBacklogFull
 	}
-	t.inbox = append(t.inbox, stored{h, append([]byte(nil), entry...)})
+	t.inbox = append(t.inbox, stored{h, append([]byte(nil), entry...), book})
 	return nil
 }
 
@@ -347,7 +354,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, map[string]string{"v": Format})
 	case "GET /sync/status":
 		reply(w, http.StatusOK, Status{V: Format, Version: s.build.Version, Commit: s.build.Commit,
-			UptimeS: int64(time.Since(s.started).Seconds()), Backlog: s.store.backlog(), BacklogCap: BacklogPerTenant * MaxTenants})
+			UptimeS: int64(time.Since(s.started).Seconds()), Backlog: s.store.backlog(), BacklogCap: 2 * BacklogPerTenant * MaxTenants})
 	case "GET /sync/version":
 		reply(w, http.StatusOK, Version{V: Format, Version: s.build.Version, Commit: s.build.Commit})
 	}

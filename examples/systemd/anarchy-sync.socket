@@ -18,8 +18,6 @@ ExecStartPre=/usr/local/lib/anarchy/anarchy-check-rules 900
 ListenStream=127.0.0.1:900
 FileDescriptorName=sync
 Service=anarchy-api.service
-# A small connection cap: only core connects.
-MaxConnections=8
 Backlog=16
 
 [Install]

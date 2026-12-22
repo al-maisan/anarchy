@@ -52,7 +52,7 @@ func runAPI(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	errs := make(chan error, 2)
 	servers := []*http.Server{newHTTPServer(pubH), newHTTPServer(syncH)}
-	for i, l := range []net.Listener{pubL, syncL} {
+	for i, l := range []net.Listener{api.LimitListener(pubL, api.MaxPublicConns), api.LimitListener(syncL, api.MaxSyncConns)} {
 		go func(s *http.Server, l net.Listener) { errs <- s.Serve(l) }(servers[i], l)
 	}
 	fmt.Fprintln(stdout, "anarchy api: serving", buildinfo.Get())

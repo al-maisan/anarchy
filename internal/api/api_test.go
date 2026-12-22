@@ -523,3 +523,25 @@ func TestRetryAfterFullBacklog(t *testing.T) {
 		t.Errorf("repeat after it was held: %d", code)
 	}
 }
+
+// Issue #74: made-up nomail tokens fill only the link backlog; bookings on
+// that page still get 202.
+func TestNoMailJunkKeepsBooking(t *testing.T) {
+	e := newEnv(t)
+	e.push(nil, time.Minute)
+	nm, _ := keys.NewNoMail(make([]byte, 32))
+	for i := 0; i < syncapi.BacklogPerTenant; i++ {
+		e.now = e.now.Add(4 * time.Second) // under the hard-proof rate, within the 120 s since the pull
+		b, _ := json.Marshal(map[string]string{"token": nm.Token(fmt.Sprintf("junk%d@example.org", i)), "altcha": e.solve(anna, "nomail")})
+		if code, body := e.do("POST", "/api/"+anna+"/nomail", ct, b); code != 202 {
+			t.Fatalf("junk %d: %d %s", i, code, body)
+		}
+	}
+	b, _ := json.Marshal(map[string]string{"token": nm.Token("one-more@example.org"), "altcha": e.solve(anna, "nomail")})
+	if code, _ := e.do("POST", "/api/"+anna+"/nomail", ct, b); code != 503 {
+		t.Errorf("link backlog full: %d, want 503", code)
+	}
+	if code, body := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, e.solve(anna, "book"))); code != 202 {
+		t.Errorf("booking after junk: %d %s", code, body)
+	}
+}
