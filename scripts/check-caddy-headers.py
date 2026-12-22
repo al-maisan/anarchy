@@ -2,7 +2,7 @@
 #
 # Tests the response-header allowlist of examples/caddy/Caddyfile (design
 # 3.12): a fake backend sends hostile headers; on /api/* only the proxy's
-# own headers may come through. It also checks the routes of the web app:
+# own headers may come through, plus Retry-After on 429/503 and Allow on 405. It also checks the routes of the web app:
 # the two pages on their paths, files under /_/, 404 for everything else.
 # The example is turned into a local test config (plain HTTP on 127.0.0.1,
 # no admin, the backend on TCP, the repo's web/ as the root).
@@ -41,9 +41,18 @@ ROUTES = [("/anna-k7q2x9/", 200, 'id="calendar"'), ("/anna-k7q2x9/reschedule", 2
                            "/anna-k7q2x9/confirm/", "/_/../README.md", "/_/%2e%2e/README.md", "/anna-k7q2x9/book.html"]]
 
 
+# Backend path → status. Every answer also carries Retry-After and Allow:
+# only 429/503 may pass the first, only 405 the second.
+STATUS = {"/api/anna-k7q2x9/config": 200, "/api/anna-k7q2x9/wait": 429, "/api/anna-k7q2x9/busy": 503,
+          "/api/anna-k7q2x9/method": 405, "/api/anna-k7q2x9/bad": 400}
+PASSES = {200: None, 429: "retry-after", 503: "retry-after", 405: "allow", 400: None}
+
+
 class Backend(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(200)
+        self.send_response(STATUS.get(self.path, 404))
+        self.send_header("Retry-After", "7")
+        self.send_header("Allow", "GET")
         for k, v in HOSTILE:
             self.send_header(k, v)
         self.send_header("Content-Length", "2")
@@ -81,6 +90,15 @@ def main():
                     time.sleep(0.1)
             else:
                 sys.exit("check-caddy-headers: caddy did not answer")
+            answers = {}
+            for path, status in STATUS.items():
+                c = http.client.HTTPConnection("127.0.0.1", FRONT, timeout=2)
+                c.request("GET", path)
+                ra = c.getresponse()
+                ra.read()
+                h = {k.lower(): v for k, v in ra.getheaders()}
+                h["status"] = ra.status
+                answers[path] = (status, h)
             routes = []
             for path, status, text in ROUTES:
                 c = http.client.HTTPConnection("127.0.0.1", FRONT, timeout=2)
@@ -98,18 +116,23 @@ def main():
             proc.terminate()
             proc.wait(timeout=10)
     bad = []
-    got = {k.lower(): v for k, v in r.getheaders()}
-    for k in got:
-        if k not in ALLOWED:
-            bad.append("passes backend or extra header %s" % k)
-    if got.get("content-type") != "application/json; charset=utf-8":
-        bad.append("content-type is %r" % got.get("content-type"))
-    if got.get("cache-control") != "no-store":
-        bad.append("cache-control is %r" % got.get("cache-control"))
-    if not got.get("strict-transport-security", "").startswith("max-age=31536000"):
-        bad.append("HSTS is the backend's")
-    if not got.get("content-security-policy", "").startswith("default-src 'self'"):
-        bad.append("CSP is the backend's")
+    for path, (status, got) in answers.items():
+        want = PASSES[status]
+        if got["status"] != status:
+            bad.append("%s: status %d, want %d" % (path, got["status"], status))
+        for k in got:
+            if k != "status" and k not in ALLOWED and k != want:
+                bad.append("%s: passes backend or extra header %s" % (path, k))
+        if want and got.get(want) != {"retry-after": "7", "allow": "GET"}[want]:
+            bad.append("%s: %s is %r" % (path, want, got.get(want)))
+        if got.get("content-type") != "application/json; charset=utf-8":
+            bad.append("%s: content-type is %r" % (path, got.get("content-type")))
+        if got.get("cache-control") != "no-store":
+            bad.append("%s: cache-control is %r" % (path, got.get("cache-control")))
+        if not got.get("strict-transport-security", "").startswith("max-age=31536000"):
+            bad.append("%s: HSTS is the backend's" % path)
+        if not got.get("content-security-policy", "").startswith("default-src 'self'"):
+            bad.append("%s: CSP is the backend's" % path)
     bad += routes
     if bad:
         sys.exit("check-caddy-headers: " + "; ".join(bad))

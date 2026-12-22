@@ -58,6 +58,22 @@ book.example.org {
 			# Set by the proxy itself.
 			header_down Content-Type "application/json; charset=utf-8"
 			header_down Cache-Control no-store
+			# The two backend headers the API's answers need (design 3.15):
+			# Retry-After on 429 and 503, Allow on 405, nothing else.
+			@wait status 429 503
+			handle_response @wait {
+				copy_response_headers {
+					include Retry-After
+				}
+				copy_response
+			}
+			@method status 405
+			handle_response @method {
+				copy_response_headers {
+					include Allow
+				}
+				copy_response
+			}
 		}
 	}
 
