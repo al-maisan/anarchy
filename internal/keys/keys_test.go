@@ -36,6 +36,7 @@ type vectors struct {
 	AddrCountKey string            `json:"addr_counter"`
 	// The same address, spelt otherwise: the same list entry and counter.
 	OtherSpelling string `json:"other_spelling"`
+	Mark          string `json:"mark"` // core's mark of markFields() under the tenant key
 }
 
 func compute(t *testing.T) vectors {
@@ -70,6 +71,9 @@ func compute(t *testing.T) vectors {
 	v.NoMailList, v.NoMailToken = n.ListHash("guest@example.org"), n.Token("guest@example.org")
 	v.Label, v.AddrCountKey = n.Label("anna-k7q2x9"), n.AddrCountKey("guest@example.org")
 	v.OtherSpelling = "Guest+Promo@Example.ORG"
+	if v.Mark, err = Mark(tk, 1, markFields()); err != nil {
+		t.Fatal(err)
+	}
 	if n.ListHash(v.OtherSpelling) != v.NoMailList || n.AddrCountKey(v.OtherSpelling) != v.AddrCountKey {
 		t.Error("another spelling of the address gives another entry")
 	}
