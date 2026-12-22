@@ -14,8 +14,9 @@ ci: lint test test-scripts fuzz spdx licences vuln build repro secrets
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/anarchy ./cmd/anarchy
 
+# -count=1: test results are never taken from the build cache.
 test:
-	go test -race ./...
+	go test -race -count=1 ./...
 
 # Tests of the scripts; check-licences_test.sh needs network on the first run.
 test-scripts:
@@ -25,14 +26,20 @@ test-scripts:
 	scripts/pre-push_test.sh
 	scripts/gh-checked_test.sh
 
-# Short fuzz runs of the parsers (FUZZTIME per target).
+# Short fuzz runs of every Fuzz target (FUZZTIME each), found in the test
+# files, so a new target cannot be left out. CI runs them in SHARDS
+# parallel jobs; shard SHARD (0-based) takes every SHARDS-th target.
 FUZZTIME ?= 10s
+SHARD ?= 0
+SHARDS ?= 1
 fuzz:
-	for t in gate:FuzzParseCommit gate:FuzzParseTag gate:FuzzParseArmor gate:FuzzCheckSignaturePacket \
-		gate:FuzzScan config:FuzzParseMain keys:FuzzVerify keys:FuzzNoMailVerify \
-		request:FuzzDecodeBook request:FuzzDecodeLink syncapi:FuzzParseEntry syncapi:FuzzDecodeInbox \
-		caldav:FuzzParseCalendar caldav:FuzzParseMultistatus; do \
-		go test -run='^$$' -fuzz="^$${t#*:}$$" -fuzztime=$(FUZZTIME) ./internal/$${t%%:*}/ || exit 1; \
+	@[ "$(SHARD)" -ge 0 ] 2>/dev/null && [ "$(SHARD)" -lt "$(SHARDS)" ] 2>/dev/null || \
+		{ echo "fuzz: want 0 <= SHARD < SHARDS" >&2; exit 1; }; \
+	targets=$$(grep -rHoE --include='*_test.go' '^func Fuzz[A-Za-z0-9_]*\(' cmd internal | sed 's/($$//' | sort); \
+	[ -n "$$targets" ] || { echo "fuzz: no targets found" >&2; exit 1; }; \
+	echo "$$targets" | awk -v s=$(SHARD) -v n=$(SHARDS) 'NR % n == s' | while IFS=: read -r file fn; do \
+		fn=$${fn#func }; echo "fuzz: $$fn"; \
+		go test -run='^$$' -fuzz="^$$fn$$" -fuzztime=$(FUZZTIME) "./$$(dirname "$$file")/" || exit 1; \
 	done
 
 lint:

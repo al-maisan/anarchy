@@ -20,7 +20,8 @@ make build && bin/anarchy version
 ```
 
 Checks (CI runs all of them): `make lint` (gofmt, vet, staticcheck,
-shellcheck), `make test`, `make test-scripts`, `make spdx` (licence line of
+shellcheck), `make test`, `make test-scripts`, `make fuzz` (every `Fuzz…`
+target for a short time; CI runs it in 4 parallel shards), `make spdx` (licence line of
 every source file), `make licences` (licence allow-list of Go
 dependencies), `make vuln` (govulncheck), `make repro` (two builds must be
 byte-identical), `make secrets` (gitleaks over the git history), `make go-version`
