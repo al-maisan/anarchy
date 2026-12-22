@@ -1,0 +1,102 @@
+{
+	"packages": [
+		{
+			"name": "fullcalendar",
+			"version": "7.2.0",
+			"licence": "MIT",
+			"tarball": "https://registry.npmjs.org/fullcalendar/-/fullcalendar-7.2.0.tgz",
+			"integrity": "sha512-s+/yUgRiBFfaPJXHt5soWkKSxygYnYnVrIwmUlmy0mD336iwEbNuJw991Wq3klv+Se0WjYubNNLD6LHT4KanFA==",
+			"dir": "fullcalendar-7.2.0",
+			"files": {
+				"global.js": {
+					"from": "package/all/global.js",
+					"sha384": "sha384-aZSSuc2S6zh3YwzCGu2fJ8ub6pvzRt9rSp8JAgtXrsl8XahHZh5jNBvu0xTUyi1A"
+				},
+				"skeleton.css": {
+					"from": "package/skeleton.css",
+					"sha384": "sha384-sAiytro9xLMfQf8aMNkYmXooOy48ExL6KyR6h0FdHU8RkDL3oPo5Mgrs3VV8hg5M"
+				},
+				"LICENSE.md": {
+					"from": "package/LICENSE.md",
+					"sha384": "sha384-z7Asqwv3cMcowsE5uSBH7XFuc/6WxGkBRCHJvYaUoRS28/24a8w2m+cazG5SI2t/"
+				},
+				"classic/global.js": {
+					"from": "package/themes/classic/global.js",
+					"sha384": "sha384-eWuEQeXgC2bG/jRFhr7Y8+YijSdVsxL8z5mZbVbmm2ArvQHKUA9l7kheOnGizA7h"
+				},
+				"classic/theme.css": {
+					"from": "package/themes/classic/theme.css",
+					"sha384": "sha384-7xdhOleh5U1l83HnXFluuwSBJXxV1u0WYlPtv3882h9qe0PfYsxkZrkzfDqPRL6N"
+				},
+				"classic/palette.css": {
+					"from": "package/themes/classic/palette.css",
+					"sha384": "sha384-ZVMVedBHzTDHyYOB536g9vj90JK6iE3grgxYuRXO8bt7J+nvVgzqbkXn2tP4s+El"
+				}
+			}
+		},
+		{
+			"name": "altcha",
+			"version": "3.9.0",
+			"licence": "MIT",
+			"tarball": "https://registry.npmjs.org/altcha/-/altcha-3.9.0.tgz",
+			"integrity": "sha512-j/EvSmQeMIdpi3PQEjtZ0mwyJ6ambk4BtITCLwHJ6vgdBFFIQ9Z7Y6O0ga2yk7kOeseoz8E6TEgCrrb7Bu2pUA==",
+			"dir": "altcha-3.9.0",
+			"files": {
+				"altcha.js": {
+					"from": "package/dist/external/altcha.js",
+					"sha384": "sha384-5OyIIyjwUUDhigfvlysMywHmuk/6+eSRbNPq8qkOIvSBqNImdiIxXiL19z3yXsUo"
+				},
+				"altcha.css": {
+					"from": "package/dist/external/altcha.css",
+					"sha384": "sha384-pNPN95oqUKSAEXUCMDxHCzLk6jcoin6jm4MZdeCCV4trYHZP2jk8x47pSvQg4bIF"
+				},
+				"pbkdf2.js": {
+					"from": "package/dist/workers/pbkdf2.js",
+					"sha384": "sha384-X81/k2rP7QE3l3jIFf+p5KoATIHXNJduDJto8xbTmzh+CjQk4rY4N8TD4ygkVoah"
+				},
+				"LICENSE.txt": {
+					"from": "package/LICENSE.txt",
+					"sha384": "sha384-76pyzzeV2W6aeDQswqF1btZNDuWPKLZcj3wGMfau0KoSt0Aa+CKQ42phpeJO5OOI"
+				}
+			}
+		}
+	],
+	"bundled": [
+		{
+			"name": "preact",
+			"version": "11.3.0",
+			"licence": "MIT",
+			"bundledIn": "fullcalendar",
+			"tarball": "https://registry.npmjs.org/preact/-/preact-11.3.0.tgz",
+			"integrity": "sha512-wVrk8JgYg6prRFvdGssPI+ZDFNKc5sAlihtovQ/9ZiLYgqctQMGCzlXuPUeYuAO7WwjTPLhvsrD+xMrHZqdKfg==",
+			"licenceFile": "package/LICENSE"
+		},
+		{
+			"name": "@full-ui/headless-calendar",
+			"version": "7.2.0",
+			"licence": "MIT",
+			"bundledIn": "fullcalendar",
+			"tarball": "https://registry.npmjs.org/@full-ui/headless-calendar/-/headless-calendar-7.2.0.tgz",
+			"integrity": "sha512-BL74QrAYpxuTceH2/EilmpPcLbdjsyQuDqE8ZgiZw3y8xd/odAfp6ElJn5PrRPX8/GjuekKyl1B62J5vDN9kEg==",
+			"licenceFile": "package/LICENSE.md"
+		},
+		{
+			"name": "temporal-polyfill",
+			"version": "1.0.7",
+			"licence": "MIT",
+			"bundledIn": "fullcalendar",
+			"tarball": "https://registry.npmjs.org/temporal-polyfill/-/temporal-polyfill-1.0.7.tgz",
+			"integrity": "sha512-/qHG5yJUCFRAYrlo/4zgFsV7p+cSnGJjtpd3c3sKB3ayuIln3U0nthfKa9MoMl0nY7NAjrru5/w0BMjcAxg9MA==",
+			"licenceFile": "package/LICENSE"
+		},
+		{
+			"name": "svelte",
+			"version": "5.60.2",
+			"licence": "MIT",
+			"bundledIn": "altcha",
+			"tarball": "https://registry.npmjs.org/svelte/-/svelte-5.60.2.tgz",
+			"integrity": "sha512-AlsscDbX17QNh1MV4ZO/7a8XpjDrWTDX8Wv3QjHzFATvC7NL+z/PRvu0poBAkVZe8dvpvieGBqcJio7aopkh0A==",
+			"licenceFile": "package/LICENSE.md"
+		}
+	]
+}

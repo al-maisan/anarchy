@@ -165,11 +165,38 @@ jobs:
           restore-keys: go-${{ runner.os }}-
       - run: make radicale
 
+  # The web app in the runner's Chrome against a real anarchy-api (design
+  # 3.2). Chrome's own sandbox needs user namespaces, which the runner's
+  # AppArmor refuses; the test pages are synthetic, so it runs without it.
+  # The grep makes a skipped test (no Chrome) fail the job.
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-${{ runner.os }}-
+      - run: google-chrome --version
+      - run: |
+          ANARCHY_CHROME_NO_SANDBOX=1 make test-web CHROME="$(command -v google-chrome)" | tee "$RUNNER_TEMP/web.log"
+          grep -q '^--- PASS: TestBrowser' "$RUNNER_TEMP/web.log"
+
   # The check the ruleset on main requires: green only when every job above
   # succeeded (a failed, cancelled or skipped job fails it).
   test:
     if: always()
-    needs: [checks, scripts, fuzz, repro, examples, radicale]
+    needs: [checks, scripts, fuzz, repro, examples, radicale, web]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

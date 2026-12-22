@@ -27,10 +27,12 @@ book.example.org {
 		X-Content-Type-Options nosniff
 		X-Frame-Options DENY
 		Referrer-Policy no-referrer
-		Permissions-Policy "camera=(), microphone=(), geolocation=(), interest-cohort=()"
+		Permissions-Policy "accelerometer=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), midi=(), payment=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), usb=(), xr-spatial-tracking=()"
 		Cross-Origin-Opener-Policy same-origin
 		Cross-Origin-Embedder-Policy require-corp
 		Cross-Origin-Resource-Policy same-origin
+		# No page is indexed (design 3.15); the link pages keep it in any case.
+		X-Robots-Tag "noindex, nofollow"
 		-Server
 		-Via
 	}
@@ -59,10 +61,42 @@ book.example.org {
 		}
 	}
 
-	# The booking pages: read-only files of the web app (design 3.2).
-	handle {
-		encode zstd gzip
+	# The web app (design 3.2), read-only files: everything under /_/, the
+	# booking page on /<name>/ and /<name>/reschedule, the link page on the
+	# other link paths. Anything else is 404 (no listing, no other file).
+	@book path_regexp ^/[a-z0-9-]{3,30}/(reschedule)?$
+	@link path_regexp ^/[a-z0-9-]{3,30}/(confirm|cancel|nomail)$
+	handle /_/* {
 		root * /usr/share/anarchy/web
+		encode zstd gzip
+		# The app's own files change with a release: always revalidate, so
+		# an old app.js never meets a new page. Vendored files carry their
+		# version in the path and their hash in the page.
+		@own not path /_/vendor/*
+		header @own Cache-Control no-cache
+		# A missing file or a directory goes on to the 404 below, which
+		# keeps the site headers (an error answer would drop them).
+		route {
+			file_server {
+				pass_thru
+			}
+			respond 404
+		}
+	}
+	handle @book {
+		header Cache-Control no-cache
+		root * /usr/share/anarchy/web
+		rewrite * /book.html
 		file_server
+	}
+	handle @link {
+		header X-Robots-Tag "noindex, nofollow"
+		header Cache-Control no-cache
+		root * /usr/share/anarchy/web
+		rewrite * /link.html
+		file_server
+	}
+	handle {
+		respond 404
 	}
 }

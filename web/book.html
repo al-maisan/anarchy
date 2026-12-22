@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>Booking</title>
+<link rel="stylesheet" href="/_/vendor/fullcalendar-7.2.0/skeleton.css" integrity="sha384-sAiytro9xLMfQf8aMNkYmXooOy48ExL6KyR6h0FdHU8RkDL3oPo5Mgrs3VV8hg5M">
+<link rel="stylesheet" href="/_/vendor/fullcalendar-7.2.0/classic/theme.css" integrity="sha384-7xdhOleh5U1l83HnXFluuwSBJXxV1u0WYlPtv3882h9qe0PfYsxkZrkzfDqPRL6N">
+<link rel="stylesheet" href="/_/vendor/fullcalendar-7.2.0/classic/palette.css" integrity="sha384-ZVMVedBHzTDHyYOB536g9vj90JK6iE3grgxYuRXO8bt7J+nvVgzqbkXn2tP4s+El">
+<link rel="stylesheet" href="/_/vendor/altcha-3.9.0/altcha.css" integrity="sha384-pNPN95oqUKSAEXUCMDxHCzLk6jcoin6jm4MZdeCCV4trYHZP2jk8x47pSvQg4bIF">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/_/app.css">
+<script src="/_/tt.js" defer></script>
+<script src="/_/vendor/altcha-3.9.0/altcha.js" integrity="sha384-5OyIIyjwUUDhigfvlysMywHmuk/6+eSRbNPq8qkOIvSBqNImdiIxXiL19z3yXsUo" defer></script>
+<script src="/_/vendor/fullcalendar-7.2.0/global.js" integrity="sha384-aZSSuc2S6zh3YwzCGu2fJ8ub6pvzRt9rSp8JAgtXrsl8XahHZh5jNBvu0xTUyi1A" defer></script>
+<script src="/_/vendor/fullcalendar-7.2.0/classic/global.js" integrity="sha384-eWuEQeXgC2bG/jRFhr7Y8+YijSdVsxL8z5mZbVbmm2ArvQHKUA9l7kheOnGizA7h" defer></script>
+<script src="/_/strings.js" defer></script>
+<script src="/_/app.js" defer></script>
+</head>
+<body>
+<main>
+<h1 id="title"></h1>
+<p id="status" role="status"></p>
+<div id="calendar"></div>
+<dialog id="dialog">
+<form id="form">
+<h2 id="dialog-title"></h2>
+<div id="fields">
+<label><span id="l-name"></span><input id="name" name="name" autocomplete="name" maxlength="100" required></label>
+<label><span id="l-email"></span><input id="email" name="email" type="email" autocomplete="email" maxlength="254" required></label>
+<label><span id="l-note"></span><textarea id="note" name="note" maxlength="500" rows="3"></textarea></label>
+</div>
+<div id="pow"></div>
+<p id="dialog-status" role="status"></p>
+<p class="buttons"><button id="send" type="submit"></button> <button id="close" type="button"></button></p>
+</form>
+</dialog>
+<p id="privacy"></p>
+</main>
+<footer><a id="source" href="https://github.com/al-maisan/anarchy"></a> · <a id="licences" href="/_/licences.txt"></a></footer>
+</body>
+</html>

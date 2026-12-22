@@ -4,7 +4,8 @@
 # Fails when a file lacks the right SPDX line in its first 5 lines: MIT
 # under examples/, AGPL-3.0-or-later everywhere else. Every file is checked
 # except the skip list below: prose, licence texts, Go module files, images,
-# test data and vendored files (web/vendor/ keeps its own licence banners).
+# test data, vendored files (web/_/vendor/ keeps its own licences) and the
+# web app's JSON records and notices file.
 # Usage: check-spdx.sh [repo-dir]
 set -eu
 
@@ -18,7 +19,8 @@ while IFS= read -r f; do
 	case "$f" in
 	*.md | LICENSE | */LICENSE | go.mod | go.sum) continue ;;
 	*.svg | *.png | *.jpg | *.ico) continue ;;
-	testdata/* | */testdata/* | web/vendor/*) continue ;;
+	testdata/* | */testdata/* | web/_/vendor/*) continue ;;
+	web/vendor.json | web/_/build.json | web/_/licences.txt) continue ;; # JSON has no comments; licence texts
 	esac
 	[ -f "$f" ] || continue
 	case "$f" in

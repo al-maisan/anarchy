@@ -44,7 +44,7 @@ case_ too-late 1 a.go "1
 $ok"
 case_ examples-mit 0 examples/x.sh "# SPDX-License-Identifier: MIT"
 case_ examples-agpl 1 examples/x.sh "# SPDX-License-Identifier: AGPL-3.0-or-later"
-case_ vendor-skipped 0 web/vendor/lib.js "/*! lib v1 | MIT */"
+case_ vendor-skipped 0 web/_/vendor/lib.js "/*! lib v1 | MIT */"
 case_ skip-list 0 notes.md "text" LICENSE "text" examples/LICENSE "text" go.mod "module m" go.sum "x" docs/logo.svg "<svg/>" internal/x/testdata/seed "x"
 case_ makefile 1 Makefile "all:"
 case_ yaml 1 .github/workflows/ci.yml "name: ci"

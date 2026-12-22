@@ -16,7 +16,7 @@ freely. Source files here carry `SPDX-License-Identifier: MIT`.
 | `systemd/anarchy-api.socket`, `anarchy-sync.socket`, `anarchy-api.service` | `/etc/systemd/system/` | anarchy-api with its two handed-over sockets, no network of its own |
 | `systemd/anarchy-core.service`, `anarchy-core.timer` | `/etc/systemd/system/` | anarchy-core, a oneshot 30 s after the previous run (the `core` subcommand comes with issue #12) |
 | `systemd/var-lib-anarchy.mount` | `/etc/systemd/system/` | core's state on its own small filesystem (create the image as its comment says) |
-| `caddy/Caddyfile` | your Caddy config | TLS, static files, `/api/*` to the unix socket with a header allowlist |
+| `caddy/Caddyfile` | your Caddy config | TLS, the web app from `/usr/share/anarchy/web` (`make web` builds it into `bin/web/`; only its routes, 404 for the rest), `/api/*` to the unix socket with a header allowlist |
 
 Before you load the rules, set the defines at the top of `anarchy.nft`
 (Radicale address, SMTP port, your DNS resolvers) and check them with
@@ -27,7 +27,8 @@ keys as `master/<epoch>` and the Radicale service passwords as
 
 `make examples` checks these files: the units parse with no unknown key and
 score at most 1.5 in `systemd-analyze security`, the table loads, the rules
-check fails closed, and the Caddyfile is valid.
+check fails closed, and the Caddyfile is valid, passes no backend header on
+`/api/*` and serves the web app only on its routes.
 
 ## Radicale
 

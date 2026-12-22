@@ -70,8 +70,8 @@ fi
 if command -v caddy >/dev/null; then
 	caddy validate --config "$ex/caddy/Caddyfile" --adapter caddyfile >/dev/null 2>&1 || fail "Caddyfile is not valid"
 	if command -v python3 >/dev/null; then
-		python3 -I scripts/check-caddy-headers.py "$(command -v caddy)" "$ex/caddy/Caddyfile" >/dev/null ||
-			fail "the Caddyfile passes backend headers on /api/*"
+		python3 -I scripts/check-caddy-headers.py "$(command -v caddy)" "$ex/caddy/Caddyfile" web ||
+			fail "the Caddyfile passes backend headers on /api/* or serves the wrong files"
 	else
 		missing python3
 	fi

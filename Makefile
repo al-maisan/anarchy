@@ -5,11 +5,11 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/al-maisan/anarchy/internal/buildinfo.version=$(VERSION)
 
-.PHONY: ci build test test-scripts fuzz lint vuln spdx licences repro secrets go-version examples radicale hooks clean
+.PHONY: ci build test test-web test-scripts fuzz lint vuln spdx licences repro secrets go-version examples radicale web hooks clean
 
 # Everything CI runs (except the daily go-version check and the
 # vulnerability-reporting check); run it before every push.
-ci: lint test test-scripts fuzz spdx licences vuln build repro secrets examples radicale
+ci: lint test test-web test-scripts fuzz spdx licences vuln build repro secrets examples radicale
 
 # The deployment examples parse, score and fail closed (systemd-analyze,
 # nft, caddy where available; REQUIRE_TOOLS=1 makes a missing tool fail).
@@ -28,6 +28,20 @@ build:
 # -count=1: test results are never taken from the build cache.
 test:
 	go test -race -count=1 ./...
+
+# The web app in headless Chrome against a real anarchy-api (design 3.2);
+# skipped when no Chrome is found (CI sets CHROME).
+CHROME ?= $(shell command -v google-chrome chromium 2>/dev/null | head -n 1)
+test-web:
+	ANARCHY_CHROME='$(CHROME)' go test -count=1 -run '^TestBrowser$$' -v ./web/
+
+# The web app as installed under /usr/share/anarchy/web (design 3.2): the
+# two pages and _/, with the build's version and commit in _/build.json.
+web:
+	rm -rf bin/web
+	mkdir -p bin/web
+	cp -R web/book.html web/link.html web/_ bin/web/
+	printf '{"version":"%s","commit":"%s"}\n' '$(VERSION)' "$$(git rev-parse HEAD)" >bin/web/_/build.json
 
 # Tests of the scripts; check-licences_test.sh needs network on the first run.
 test-scripts:
