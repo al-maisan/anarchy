@@ -58,9 +58,9 @@ type Book struct{ ID, Slot, Name, Email, Note, Altcha string }
 // only for …/reschedule.
 type Link struct{ Token, Slot, Altcha string }
 
-// decode reads body as one JSON object whose keys are exactly the required
+// Strict reads body as one JSON object whose keys are exactly the required
 // ones plus any of the optional ones, every value a string.
-func decode(body []byte, required, optional []string) (map[string]string, error) {
+func Strict(body []byte, required, optional []string) (map[string]string, error) {
 	if len(body) > MaxBody {
 		return nil, bad("", "too large")
 	}
@@ -122,7 +122,7 @@ func decode(body []byte, required, optional []string) (map[string]string, error)
 // DecodeBook decodes and checks a booking request; the text fields come
 // back in their canonical form.
 func DecodeBook(body []byte) (*Book, error) {
-	m, err := decode(body, []string{"id", "slot", "name", "email", "altcha"}, []string{"note"})
+	m, err := Strict(body, []string{"id", "slot", "name", "email", "altcha"}, []string{"note"})
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +170,7 @@ func DecodeLink(r Route, body []byte) (*Link, error) {
 	default:
 		return nil, bad("", "unknown route")
 	}
-	m, err := decode(body, req, nil)
+	m, err := Strict(body, req, nil)
 	if err != nil {
 		return nil, err
 	}

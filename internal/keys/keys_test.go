@@ -26,7 +26,7 @@ type vectors struct {
 	NoMailKey    string            `json:"nomail_key_hex"`
 	Tenant       string            `json:"tenant"`
 	RequestID    string            `json:"request_id"`
-	Encoding     string            `json:"encoding_hex"` // enc("token", "anna", uint64(1))
+	Encoding     string            `json:"encoding_hex"` // Encode("token", "anna", uint64(1))
 	TenantKey    string            `json:"tenant_derived_hex"`
 	Tokens       map[string]string `json:"tokens"` // purpose[@generation] → token
 	Room         string            `json:"room"`
@@ -51,7 +51,7 @@ func compute(t *testing.T) vectors {
 	v := vectors{
 		Master: hex.EncodeToString(k(0x11)), NoMailKey: hex.EncodeToString(k(0x22)),
 		Tenant: "anna-k7q2x9", RequestID: id,
-		Encoding:  hex.EncodeToString(enc("token", "anna", uint64(1))),
+		Encoding:  hex.EncodeToString(Encode("token", "anna", uint64(1))),
 		TenantKey: hex.EncodeToString(tk), Tokens: map[string]string{},
 	}
 	for _, c := range []struct {

@@ -61,10 +61,10 @@ func (p Purpose) valid() bool {
 }
 
 // field is one MAC input field: a string (length-prefixed) or a number.
-type field interface{}
+type field = any
 
-// enc encodes fields as described in the package comment.
-func enc(fs ...field) []byte {
+// Encode encodes fields as described in the package comment.
+func Encode(fs ...field) []byte {
 	var b []byte
 	for _, f := range fs {
 		switch v := f.(type) {
@@ -82,7 +82,7 @@ func enc(fs ...field) []byte {
 
 func mac(key []byte, fs ...field) []byte {
 	h := hmac.New(sha256.New, key)
-	h.Write(enc(fs...))
+	h.Write(Encode(fs...))
 	return h.Sum(nil)
 }
 
