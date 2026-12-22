@@ -97,7 +97,7 @@ Go, `anarchy core`, oneshot, started by `anarchy-core.timer` 30 s after the prev
 
 **Intake (safe to run twice).**
 1. On start, only list what is already in `incoming/` (pulled but not yet applied); it is applied in the tenants' turns like new entries (step 3), so it never delays the pull.
-2. Pull entries from anarchy-api (3.9): check `format_version` and the tenant name (unknown → unusable log), write an own copy to `incoming/` keyed by the SHA-256 of the entry bytes (fsync file and directory), then acknowledge by hash.
+2. Pull entries from anarchy-api (3.9): check `format_version` and the tenant name (unknown → unusable log: one line `<UTC time> <kind> <hash>` per entry, kinds `unknown_format`, `unknown_tenant`, `malformed`, `damaged_copy`, never the entry's content), write an own copy to `incoming/` keyed by the SHA-256 of the entry bytes (fsync file and directory), then acknowledge by hash.
 3. In that tenant's turn, apply each copy to the tenant's state; delete the copy only after the state file is written (temp + fsync + rename + directory fsync).
 4. Exit when no usable entry is left.
 
