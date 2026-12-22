@@ -447,14 +447,6 @@ func TestCredentials(t *testing.T) {
 			t.Errorf("%s: loaded", name)
 		}
 	}
-	if _, err := LoadAPISyncKey(credDir(t, "", nil)); err != nil {
-		t.Errorf("api sync key: %v", err)
-	}
-	only := t.TempDir()
-	os.WriteFile(filepath.Join(only, "sync.key"), []byte(k), 0o400)
-	if _, err := LoadAPISyncKey(only); err != nil {
-		t.Errorf("api needs only sync.key: %v", err)
-	}
 }
 
 // credLink is a credential dir whose sync.key is a symlink.

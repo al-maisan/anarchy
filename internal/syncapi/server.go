@@ -28,12 +28,14 @@ type Store struct {
 	next     int
 	coreTime int64     // core's clock at the last summary, ms
 	pushedAt time.Time // when that summary was accepted (monotonic)
+	pulledAt time.Time // when core last pulled the inbox (monotonic)
 }
 
 type tenantBox struct {
 	state  TenantState
 	inbox  []stored
-	public *Public // the tenant's data push, nil until one came
+	public *Public         // the tenant's data push, nil until one came
+	known  map[string]bool // its KnownIDs as a set
 }
 
 type stored struct {
@@ -80,9 +82,10 @@ func (s *Store) Add(e *Entry) error {
 
 // take returns up to max entries, round-robin over the tenants with a
 // rotating start. They stay until acknowledged.
-func (s *Store) take(max int) []string {
+func (s *Store) take(max int, at time.Time) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.pulledAt = at
 	var out []string
 	n := len(s.order)
 	for round := 0; len(out) < max; round++ {
@@ -160,7 +163,39 @@ func (s *Store) setTenant(p *Public) error {
 		return ErrUnknownTenant
 	}
 	t.public = p
+	t.known = make(map[string]bool, len(p.KnownIDs))
+	for _, id := range p.KnownIDs {
+		t.known[id] = true
+	}
 	return nil
+}
+
+// Known reports whether id is one of the tenant's known request IDs (those
+// that may still get a confirm or cancel, design 3.13).
+func (s *Store) Known(tenant, id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t, ok := s.tenants[tenant]
+	return ok && t.known[id]
+}
+
+// SincePull is the time since core last pulled the inbox; ok is false
+// before the first pull (design 3.9, back-pressure).
+func (s *Store) SincePull(now time.Time) (time.Duration, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pulledAt.IsZero() {
+		return 0, false
+	}
+	return now.Sub(s.pulledAt), true
+}
+
+// Ready reports whether core's first summary has arrived (until then every
+// public route answers 503, design 3.4).
+func (s *Store) Ready() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return !s.pushedAt.IsZero()
 }
 
 // Tenant returns a tenant's state and its last data push (nil if none).
@@ -282,7 +317,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		max, _ := strconv.Atoi(m[1])
-		reply(w, http.StatusOK, InboxResponse{V: Format, Entries: append([]string{}, s.store.take(max)...)})
+		reply(w, http.StatusOK, InboxResponse{V: Format, Entries: append([]string{}, s.store.take(max, time.Now())...)})
 	case "POST /sync/ack":
 		var a Ack
 		if decodeStrict(body, &a) != nil || a.V != Format || len(a.Hashes) > maxAckHashes {

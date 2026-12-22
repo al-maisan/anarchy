@@ -19,10 +19,11 @@ import (
 // command runs one subcommand and returns the process exit code.
 type command func(args []string, stdout, stderr io.Writer) int
 
-// commands lists the subcommands. Each later one (api, core, check, …) is
-// added here by the issue that implements it.
+// commands lists the subcommands. Each later one (core, check, …) is added
+// here by the issue that implements it.
 var commands = map[string]command{
 	"version": runVersion,
+	"api":     runAPI,
 }
 
 const (

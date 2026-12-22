@@ -1,19 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Package slots computes a tenant's free slots from its weekly windows and
-// its busy times, and encodes them compactly for the push (design 3.5
-// step 1, 3.20).
+// its busy times (design 3.5 step 1, 3.20); package slotenc encodes them.
 package slots
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"time"
 
 	"github.com/al-maisan/anarchy/internal/caldav"
+	"github.com/al-maisan/anarchy/internal/slotenc"
 )
 
 // Interval is a busy time [Start, End) in UTC.
@@ -112,76 +110,6 @@ func overlaps(merged []Interval, s, e time.Time) bool {
 	return i < len(merged) && merged[i].Start.Before(e)
 }
 
-// ID is the slot ID: the UTC start to the minute and the length in minutes.
-func ID(start time.Time, slot time.Duration) string {
-	return fmt.Sprintf("%s/%d", start.UTC().Format("2006-01-02T15:04Z"), int(slot/time.Minute))
-}
-
-// Encoded is the compact form of a slot list (design 3.5): runs of
-// consecutive slots, each [first start in minutes after Base, count];
-// slots in a run follow each other by Len minutes.
-type Encoded struct {
-	Base string   `json:"base"` // "2006-01-02T15:04Z"; empty when there are no slots
-	Len  int      `json:"len"`
-	Runs [][2]int `json:"runs"`
-}
-
-// Encode turns sorted slot starts into runs.
-func Encode(starts []time.Time, slot time.Duration) Encoded {
-	e := Encoded{Len: int(slot / time.Minute), Runs: [][2]int{}}
-	if len(starts) == 0 {
-		return e
-	}
-	base := starts[0].UTC()
-	e.Base = base.Format("2006-01-02T15:04Z")
-	for i, s := range starts {
-		off := int(s.Sub(base) / time.Minute)
-		if n := len(e.Runs); n > 0 && i > 0 && s.Sub(starts[i-1]) == slot {
-			e.Runs[n-1][1]++
-			continue
-		}
-		e.Runs = append(e.Runs, [2]int{off, 1})
-	}
-	return e
-}
-
-// maxExpand caps how many slots an Encoded may expand to (the settings
-// check keeps real lists far below, design 3.20).
-const maxExpand = 20000
-
-// Expand turns runs back into slot IDs; it is the reference for the web
-// app's expansion (shared test vectors in testdata/vectors.json).
-func (e Encoded) Expand() ([]string, error) {
-	if len(e.Runs) == 0 {
-		return []string{}, nil
-	}
-	base, err := time.Parse("2006-01-02T15:04Z", e.Base)
-	if err != nil || e.Len < 10 || e.Len > 240 {
-		return nil, errors.New("slots: bad base or length")
-	}
-	var out []string
-	last := -1
-	for _, r := range e.Runs {
-		if r[0] <= last || r[1] < 1 || len(out)+r[1] > maxExpand {
-			return nil, errors.New("slots: runs not increasing or too many slots")
-		}
-		for k := 0; k < r[1]; k++ {
-			out = append(out, ID(base.Add(time.Duration(r[0]+k*e.Len)*time.Minute), time.Duration(e.Len)*time.Minute))
-		}
-		last = r[0] + (r[1]-1)*e.Len
-	}
-	return out, nil
-}
-
-// MarshalJSON keeps runs as an empty array, not null.
-func (e Encoded) MarshalJSON() ([]byte, error) {
-	type plain Encoded
-	if e.Runs == nil {
-		e.Runs = [][2]int{}
-	}
-	return json.Marshal(plain(e))
-}
-
 // PauseNoExpand is the pause reason when the server left recurrences
 // unexpanded (design 3.5 step 1).
 const PauseNoExpand = "no_expand"
@@ -195,19 +123,19 @@ type Querier interface {
 // each) and returns the tenant's free slots, encoded. If either answer is
 // not expanded it returns no slots and the pause reason PauseNoExpand; any
 // other error returns no slots and no reason (the page goes stale).
-func Refresh(ctx context.Context, q Querier, busyCollection, bookingsCollection string, p Params, now time.Time) (Encoded, string, error) {
+func Refresh(ctx context.Context, q Querier, busyCollection, bookingsCollection string, p Params, now time.Time) (slotenc.Encoded, string, error) {
 	// A day more on both sides, so all-day events and the buffer are seen.
 	from, to := now.Add(-24*time.Hour), now.Add(p.Horizon+24*time.Hour)
 	var events []caldav.Event
 	for _, c := range []string{busyCollection, bookingsCollection} {
 		evs, err := q.Query(ctx, c, from, to)
 		if errors.Is(err, caldav.ErrNotExpanded) {
-			return Encode(nil, p.Slot), PauseNoExpand, err
+			return slotenc.Encode(nil, p.Slot), PauseNoExpand, err
 		}
 		if err != nil {
-			return Encode(nil, p.Slot), "", err
+			return slotenc.Encode(nil, p.Slot), "", err
 		}
 		events = append(events, evs...)
 	}
-	return Encode(Free(p, now, Busy(events, p.Loc)), p.Slot), "", nil
+	return slotenc.Encode(Free(p, now, Busy(events, p.Loc)), p.Slot), "", nil
 }

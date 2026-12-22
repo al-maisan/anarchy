@@ -10,6 +10,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 failures=0
+printf 'all rights reserved\n' >"$tmp/no-licence"
 
 # case_ <name> <licence file> <expected exit: 0|1> [<text the output must hold>]
 case_() {
@@ -33,6 +34,9 @@ case_() {
 	fi
 }
 
+# The exception holds only for its exact version (local modules are v0.0.0).
+LICENCE_EXCEPTIONS="example.org/dep@v0.0.0" case_ excepted-unknown "$tmp/no-licence" 0
+LICENCE_EXCEPTIONS="example.org/dep@v1.2.3" case_ exception-other-version "$tmp/no-licence" 1 "the exception is for v1.2.3"
 case_ allowed-mit "$root/examples/LICENSE" 0
 case_ forbidden-agpl "$root/LICENSE" 1 "Not allowed license 'AGPL-3.0' found for library 'example.org/dep'"
 printf 'all rights reserved\n' >"$tmp/unknown-licence"

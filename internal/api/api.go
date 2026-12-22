@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+// Package api is anarchy-api's public side (design 3.4): the routes under
+// /api/<name>/ that the booking pages call. It decides nothing that
+// matters: it checks forms, proof of work and limits, and turns accepted
+// requests into inbox entries for anarchy-core. All its state is in memory
+// (the sync store and the proof-of-work state), each part capped.
+//
+// It holds no CalDAV, SMTP or config code: a test checks the package's
+// dependencies.
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"regexp"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/al-maisan/anarchy/internal/request"
+	"github.com/al-maisan/anarchy/internal/slotenc"
+	"github.com/al-maisan/anarchy/internal/syncapi"
+)
+
+// Times of design 3.9.
+const (
+	staleAfter   = 15 * time.Minute  // slots older than this: 503
+	backPressure = 120 * time.Second // no pull for this long: POST answers 503
+	repeatTTL    = 10 * time.Minute  // a token (and slot) seen again in this time is dropped
+	repeatMax    = 400               // per tenant; full: 503 for that page, never a silent drop
+	hardRate     = 60                // challenges per tenant per minute that raise the difficulty
+)
+
+// Pause reasons under which slots are still served (with new bookings off)
+// so guests can reschedule (design 3.18); any other reason gives 503.
+var servesSlots = map[string]bool{"manual": true, "confirm_budget": true, "bookings_cap": true, "quota": true, "mail_global_confirm": true}
+
+// Server is the public API.
+type Server struct {
+	store *syncapi.Store
+	pow   *pow
+	now   func() time.Time
+
+	mu      sync.Mutex
+	views   map[*syncapi.Public]*view       // parsed tenant data, by push
+	repeats map[string]map[string]time.Time // tenant → link token (+ slot) → when first seen
+	rate    map[string][]time.Time          // challenges per tenant, last minute
+}
+
+// view is a tenant's data push, parsed once.
+type view struct {
+	slots  slotenc.Encoded
+	config json.RawMessage
+}
+
+// NewServer serves the public API from store.
+func NewServer(store *syncapi.Store) (*Server, error) {
+	p, err := newPoW(time.Now)
+	if err != nil {
+		return nil, err
+	}
+	return &Server{store: store, pow: p, now: time.Now, views: map[*syncapi.Public]*view{},
+		repeats: map[string]map[string]time.Time{}, rate: map[string][]time.Time{}}, nil
+}
+
+var (
+	pathRe = regexp.MustCompile(`^/api/([a-z0-9-]{3,30})/(slots|config|challenge/(?:book|confirm|cancel|reschedule|nomail)|book|confirm|cancel|reschedule|nomail)$`)
+)
+
+func reply(w http.ResponseWriter, code int, v any) {
+	h := w.Header()
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+// fail answers with a fixed error code (design 3.15); never input.
+func fail(w http.ResponseWriter, code int, e string) {
+	if code == http.StatusServiceUnavailable || code == http.StatusTooManyRequests {
+		w.Header().Set("Retry-After", "60")
+	}
+	reply(w, code, map[string]string{"error": e})
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.RequestURI != r.URL.Path {
+		fail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	m := pathRe.FindStringSubmatch(r.URL.Path)
+	if m == nil {
+		fail(w, http.StatusNotFound, "not_found")
+		return
+	}
+	name, route := m[1], m[2]
+	method := http.MethodPost
+	if route == "slots" || route == "config" || strings.HasPrefix(route, "challenge/") {
+		method = http.MethodGet
+	}
+	if r.Method != method {
+		w.Header().Set("Allow", method)
+		fail(w, http.StatusMethodNotAllowed, "method")
+		return
+	}
+	// Before core's first push nothing is known: 503 for every name, so a
+	// restart does not look like "no such page" (design 3.4).
+	if !s.store.Ready() {
+		fail(w, http.StatusServiceUnavailable, "busy")
+		return
+	}
+	state, pub, ok := s.store.Tenant(name)
+	if !ok {
+		fail(w, http.StatusNotFound, "not_found")
+		return
+	}
+	switch {
+	case route == "slots":
+		s.slots(w, name, state, pub)
+	case route == "config":
+		v := s.view(pub)
+		if v == nil {
+			fail(w, http.StatusServiceUnavailable, "busy")
+			return
+		}
+		reply(w, http.StatusOK, v.config)
+	case strings.HasPrefix(route, "challenge/"):
+		c, err := s.pow.challenge(name, strings.TrimPrefix(route, "challenge/"), s.countChallenge(name))
+		if err != nil {
+			fail(w, http.StatusServiceUnavailable, "busy")
+			return
+		}
+		reply(w, http.StatusOK, c)
+	default:
+		s.post(w, r, name, route, state, pub)
+	}
+}
+
+// countChallenge records a challenge for the tenant and reports whether
+// its rate is high (then the challenge is harder, design 3.4).
+func (s *Server) countChallenge(tenant string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	kept := s.rate[tenant][:0]
+	for _, t := range s.rate[tenant] {
+		if now.Sub(t) < time.Minute {
+			kept = append(kept, t)
+		}
+	}
+	if len(kept) < 4*hardRate { // a fixed cap per tenant
+		kept = append(kept, now)
+	}
+	s.rate[tenant] = kept
+	return len(kept) > hardRate
+}
+
+// view parses a tenant's data push once: {"slots": <encoded>, "config": {…}}.
+func (s *Server) view(pub *syncapi.Public) *view {
+	if pub == nil {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.views[pub]; ok {
+		return v
+	}
+	var d struct {
+		Slots  slotenc.Encoded `json:"slots"`
+		Config json.RawMessage `json:"config"`
+	}
+	if json.Unmarshal(pub.Data, &d) != nil || len(d.Config) < 2 || d.Config[0] != '{' {
+		return nil
+	}
+	if _, err := d.Slots.Expand(); err != nil {
+		return nil
+	}
+	for k := range s.views { // one view per tenant is enough
+		if k.Name == pub.Name {
+			delete(s.views, k)
+		}
+	}
+	v := &view{slots: d.Slots, config: d.Config}
+	s.views[pub] = v
+	return v
+}
+
+// stale reports whether a tenant's slots are older than staleAfter by
+// core's clock (the last core_time plus monotonic time, design 3.9).
+func (s *Server) stale(state syncapi.TenantState) bool {
+	coreNow, _, ok := s.store.CoreNow(s.now())
+	return !ok || state.GeneratedAt <= 0 || time.Duration(coreNow-state.GeneratedAt)*time.Millisecond > staleAfter
+}
+
+func (s *Server) slots(w http.ResponseWriter, name string, st syncapi.TenantState, pub *syncapi.Public) {
+	v := s.view(pub)
+	if v == nil || s.stale(st) {
+		fail(w, http.StatusServiceUnavailable, "busy")
+		return
+	}
+	for _, p := range st.Paused {
+		if !servesSlots[p] {
+			fail(w, http.StatusServiceUnavailable, "busy")
+			return
+		}
+	}
+	reply(w, http.StatusOK, map[string]any{"slots": v.slots, "new_bookings": len(st.Paused) == 0})
+}
+
+// post handles book and the link routes.
+func (s *Server) post(w http.ResponseWriter, r *http.Request, name, route string, st syncapi.TenantState, pub *syncapi.Public) {
+	if ct, params, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/json" ||
+		(len(params) > 1 || (len(params) == 1 && !strings.EqualFold(params["charset"], "utf-8"))) {
+		fail(w, http.StatusUnsupportedMediaType, "unsupported_type")
+		return
+	}
+	if len(r.TransferEncoding) > 0 || r.ContentLength < 0 {
+		fail(w, http.StatusLengthRequired, "length_required")
+		return
+	}
+	if r.ContentLength > request.MaxBody {
+		fail(w, http.StatusRequestEntityTooLarge, "too_large")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, request.MaxBody+1))
+	if err != nil || len(body) > request.MaxBody {
+		fail(w, http.StatusRequestEntityTooLarge, "too_large")
+		return
+	}
+	// Back-pressure: only acknowledge while core is collecting (design 3.9).
+	if since, ok := s.store.SincePull(s.now()); !ok || since > backPressure {
+		fail(w, http.StatusServiceUnavailable, "busy")
+		return
+	}
+	nonce, err := syncapi.NewNonce()
+	if err != nil {
+		fail(w, http.StatusServiceUnavailable, "busy")
+		return
+	}
+	e := &syncapi.Entry{Type: route, Tenant: name, Nonce: nonce}
+	if route == "book" {
+		b, err := request.DecodeBook(body)
+		if err != nil {
+			fail(w, http.StatusBadRequest, "bad_request")
+			return
+		}
+		v := s.view(pub)
+		if len(st.Paused) > 0 || v == nil || s.stale(st) {
+			fail(w, http.StatusServiceUnavailable, "busy")
+			return
+		}
+		if !v.slots.Has(b.Slot) {
+			fail(w, http.StatusBadRequest, "bad_request")
+			return
+		}
+		if !s.proof(w, b.Altcha, name, route) {
+			return
+		}
+		e.ID, e.Slot, e.Name, e.Email, e.Note = b.ID, b.Slot, b.Name, b.Email, b.Note
+		s.enqueue(w, e)
+		return
+	}
+	l, err := request.DecodeLink(request.Route(route), body)
+	if err != nil {
+		fail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	if route == "reschedule" {
+		v := s.view(pub)
+		if v == nil || !v.slots.Has(l.Slot) {
+			fail(w, http.StatusBadRequest, "bad_request")
+			return
+		}
+	}
+	if !s.proof(w, l.Altcha, name, route) {
+		return
+	}
+	// No oracle (design 3.15): from here every link answers 202. Unknown IDs
+	// and repeats are dropped before anything is counted (design 3.13).
+	e.Token, e.Slot = l.Token, l.Slot
+	if route != "nomail" && !s.store.Known(name, l.Token[:36]) {
+		reply(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+		return
+	}
+	switch s.repeated(name, route+" "+l.Token+" "+l.Slot) {
+	case repeatSeen:
+		reply(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+		return
+	case repeatFull:
+		fail(w, http.StatusServiceUnavailable, "busy")
+		return
+	}
+	s.enqueue(w, e)
+}
+
+// proof checks the proof of work and answers on failure.
+func (s *Server) proof(w http.ResponseWriter, payload, name, route string) bool {
+	switch err := s.pow.verify(payload, name, route); {
+	case err == nil:
+		return true
+	case errors.Is(err, errReplayFull):
+		fail(w, http.StatusServiceUnavailable, "busy")
+	default:
+		fail(w, http.StatusBadRequest, "bad_request")
+	}
+	return false
+}
+
+// Results of repeated.
+const (
+	repeatNew = iota
+	repeatSeen
+	repeatFull
+)
+
+// repeated looks key up in the tenant's repeat filter and records it. A
+// full filter is repeatFull (the page answers 503): it never turns new
+// requests into silent drops, and one page cannot fill another's.
+func (s *Server) repeated(tenant, key string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	m := s.repeats[tenant]
+	if m == nil {
+		m = map[string]time.Time{}
+		s.repeats[tenant] = m
+	}
+	if t, ok := m[key]; ok && now.Sub(t) < repeatTTL {
+		return repeatSeen
+	}
+	if len(m) >= repeatMax {
+		for k, t := range m {
+			if now.Sub(t) >= repeatTTL {
+				delete(m, k)
+			}
+		}
+		if len(m) >= repeatMax {
+			return repeatFull
+		}
+	}
+	m[key] = now
+	return repeatNew
+}
+
+func (s *Server) enqueue(w http.ResponseWriter, e *syncapi.Entry) {
+	switch err := s.store.Add(e); {
+	case err == nil:
+		reply(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+	case errors.Is(err, syncapi.ErrBacklogFull), errors.Is(err, syncapi.ErrUnknownTenant):
+		fail(w, http.StatusServiceUnavailable, "busy")
+	default:
+		fail(w, http.StatusBadRequest, "bad_request")
+	}
+}

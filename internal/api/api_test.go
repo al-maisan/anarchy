@@ -1,0 +1,433 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	altcha "github.com/altcha-org/altcha-lib-go/v2"
+
+	"github.com/al-maisan/anarchy/internal/buildinfo"
+	"github.com/al-maisan/anarchy/internal/keys"
+	"github.com/al-maisan/anarchy/internal/slotenc"
+	"github.com/al-maisan/anarchy/internal/syncapi"
+)
+
+const (
+	anna = "anna-k7q2x9"
+	bob  = "bob-a1b2c3"
+	uuid = "0f8fad5b-d9cb-469f-a165-70867728950e"
+	slot = "2026-12-21T09:00Z/30"
+)
+
+var syncKey = bytes.Repeat([]byte{7}, 32)
+
+type env struct {
+	t    *testing.T
+	api  *Server
+	core *syncapi.Client
+	pub  *httptest.Server
+	now  time.Time
+}
+
+func newEnv(t *testing.T) *env {
+	t.Helper()
+	store := syncapi.NewStore()
+	sh, _ := syncapi.NewServer(syncKey, store, buildinfo.Info{})
+	ss := httptest.NewServer(sh)
+	t.Cleanup(ss.Close)
+	c, err := syncapi.NewClient(strings.TrimPrefix(ss.URL, "http://"), syncKey, syncapi.NewCounter(filepath.Join(t.TempDir(), "c")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := NewServer(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &env{t: t, api: a, core: c, now: time.Now()}
+	a.now = func() time.Time { return e.now }
+	e.pub = httptest.NewServer(a)
+	t.Cleanup(e.pub.Close)
+	return e
+}
+
+// push sends core's summary (both tenants, given pauses for anna) and
+// anna's data, then pulls once (core is collecting).
+func (e *env) push(paused []string, generatedAgo time.Duration) {
+	e.t.Helper()
+	ctx := context.Background()
+	coreNow := time.Now().UnixMilli()
+	gen := coreNow - generatedAgo.Milliseconds()
+	if err := e.core.Push(ctx, &syncapi.Public{Kind: "summary", CoreTime: coreNow, Tenants: []syncapi.TenantState{
+		{Name: anna, Paused: paused, GeneratedAt: gen}, {Name: bob, GeneratedAt: gen}}}); err != nil {
+		e.t.Fatal(err)
+	}
+	start, _ := time.Parse("2006-01-02T15:04Z", "2026-12-21T09:00Z")
+	enc := slotenc.Encode([]time.Time{start, start.Add(30 * time.Minute)}, 30*time.Minute)
+	data, _ := json.Marshal(map[string]any{"slots": enc, "config": map[string]string{"title": "Anna"}})
+	for _, n := range []string{anna, bob} {
+		if err := e.core.Push(ctx, &syncapi.Public{Kind: "tenant", Name: n, Data: data, Limits: json.RawMessage(`{}`), KnownIDs: []string{uuid}}); err != nil {
+			e.t.Fatal(err)
+		}
+	}
+	e.pull()
+}
+
+func (e *env) pull() []syncapi.Pulled {
+	e.t.Helper()
+	got, err := e.core.Inbox(context.Background(), 100)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	var hs []string
+	for _, p := range got {
+		hs = append(hs, p.Hash)
+	}
+	if len(hs) > 0 {
+		e.core.Ack(context.Background(), hs)
+	}
+	return got
+}
+
+func (e *env) do(method, path, ctype string, body []byte) (int, string) {
+	e.t.Helper()
+	req, _ := http.NewRequest(method, e.pub.URL+path, bytes.NewReader(body))
+	if ctype != "" {
+		req.Header.Set("Content-Type", ctype)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var b bytes.Buffer
+	b.ReadFrom(resp.Body)
+	return resp.StatusCode, b.String()
+}
+
+// solve fetches a challenge for tenant and route and returns a payload.
+func (e *env) solve(tenant, route string) string {
+	e.t.Helper()
+	code, body := e.do("GET", "/api/"+tenant+"/challenge/"+route, "", nil)
+	if code != 200 {
+		e.t.Fatalf("challenge: %d %s", code, body)
+	}
+	var c altcha.Challenge
+	if err := json.Unmarshal([]byte(body), &c); err != nil {
+		e.t.Fatal(err)
+	}
+	sol, err := altcha.SolveChallenge(altcha.SolveChallengeOptions{Challenge: c, DeriveKey: altcha.DeriveKeyPBKDF2()})
+	if err != nil || sol == nil {
+		e.t.Fatalf("solve: %v", err)
+	}
+	b, _ := json.Marshal(altcha.Payload{Challenge: c, Solution: *sol})
+	return base64.StdEncoding.EncodeToString(b)
+}
+
+func bookBody(slot, payload string) []byte {
+	b, _ := json.Marshal(map[string]string{"id": uuid, "slot": slot, "name": "Guest", "email": "g@example.org", "note": "", "altcha": payload})
+	return b
+}
+
+const ct = "application/json"
+
+func TestBeforeFirstPushAndNames(t *testing.T) {
+	e := newEnv(t)
+	for _, p := range []string{"/api/" + anna + "/slots", "/api/zzz-nobody/slots", "/api/" + anna + "/config"} {
+		if code, _ := e.do("GET", p, "", nil); code != 503 {
+			t.Errorf("before the first push %s: %d", p, code)
+		}
+	}
+	e.push(nil, time.Minute)
+	for p, want := range map[string]int{
+		"/api/zzz-nobody/slots":         404,
+		"/api/" + anna + "/slots":       200,
+		"/api/" + anna + "/config":      200,
+		"/api/" + anna + "/unknown":     404,
+		"/api/Anna/slots":               404,
+		"/api/" + anna + "/slots?x=1":   400,
+		"/api/" + anna + "/%73lots":     400,
+		"/api/" + anna + "/challenge/x": 404,
+	} {
+		if code, body := e.do("GET", p, "", nil); code != want {
+			t.Errorf("%s: %d %s, want %d", p, code, body, want)
+		}
+	}
+	if code, _ := e.do("POST", "/api/"+anna+"/slots", ct, []byte("{}")); code != 405 {
+		t.Errorf("POST slots: %d", code)
+	}
+	if code, _ := e.do("GET", "/api/"+anna+"/book", "", nil); code != 405 {
+		t.Errorf("GET book: %d", code)
+	}
+}
+
+func TestSlotsStaleAndPaused(t *testing.T) {
+	e := newEnv(t)
+	e.push(nil, time.Minute)
+	code, body := e.do("GET", "/api/"+anna+"/slots", "", nil)
+	if code != 200 || !strings.Contains(body, `"new_bookings":true`) || !strings.Contains(body, `"runs":[[0,2]]`) {
+		t.Fatalf("slots: %d %s", code, body)
+	}
+	e.push(nil, 16*time.Minute)
+	if code, _ := e.do("GET", "/api/"+anna+"/slots", "", nil); code != 503 {
+		t.Errorf("stale slots: %d", code)
+	}
+	e.push(nil, time.Minute)
+	e.now = time.Now().Add(16 * time.Minute) // no push for 16 min: stale by core's clock
+	if code, _ := e.do("GET", "/api/"+anna+"/slots", "", nil); code != 503 {
+		t.Errorf("stale after time passed: %d", code)
+	}
+	e.now = time.Now()
+	e.push([]string{"manual"}, time.Minute)
+	if code, body := e.do("GET", "/api/"+anna+"/slots", "", nil); code != 200 || !strings.Contains(body, `"new_bookings":false`) {
+		t.Errorf("paused manual: %d %s", code, body)
+	}
+	e.push([]string{"clock"}, time.Minute)
+	if code, _ := e.do("GET", "/api/"+anna+"/slots", "", nil); code != 503 {
+		t.Errorf("paused clock: %d", code)
+	}
+}
+
+func TestChallenge(t *testing.T) {
+	e := newEnv(t)
+	e.push(nil, time.Minute)
+	p := e.solve(anna, "book")
+	if code, _ := e.do("POST", "/api/"+bob+"/book", ct, bookBody(slot, p)); code != 400 {
+		t.Errorf("challenge of another tenant: %d", code)
+	}
+	l, _ := json.Marshal(map[string]string{"token": token(t), "altcha": p})
+	if code, _ := e.do("POST", "/api/"+anna+"/confirm", ct, l); code != 400 {
+		t.Errorf("challenge of another route: %d", code)
+	}
+	if code, body := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, p)); code != 202 {
+		t.Fatalf("good booking: %d %s", code, body)
+	}
+	if code, _ := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, p)); code != 400 {
+		t.Errorf("used challenge: %d", code)
+	}
+	old := e.solve(anna, "book")
+	e.api.pow.now = func() time.Time { return time.Now().Add(6 * time.Minute) }
+	if code, _ := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, old)); code != 400 {
+		t.Errorf("expired challenge: %d", code)
+	}
+	e.api.pow.now = time.Now
+	full := e.solve(anna, "book")
+	e.api.pow.mu.Lock()
+	e.api.pow.perTen[anna] = replayPerTen
+	e.api.pow.mu.Unlock()
+	if code, _ := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, full)); code != 503 {
+		t.Errorf("full replay cache: %d", code)
+	}
+	for name, bad := range map[string]string{"garbage": "eA==", "not base64": "!!", "empty json": base64.StdEncoding.EncodeToString([]byte("{}"))} {
+		if code, _ := e.do("POST", "/api/"+bob+"/book", ct, bookBody(slot, bad)); code != 400 {
+			t.Errorf("%s payload: %d", name, code)
+		}
+	}
+	// A restart (a new key) voids old challenges.
+	other, _ := newPoW(time.Now)
+	if err := other.verify(e.solve(anna, "book"), anna, "book"); err == nil {
+		t.Error("a challenge of another process verified")
+	}
+}
+
+// Each challenge costs at most one key derivation: a replay, a second try
+// after a wrong solution and a forged signature derive nothing more.
+func TestOneDerivationPerChallenge(t *testing.T) {
+	e := newEnv(t)
+	e.push(nil, time.Minute)
+	n := 0
+	real := altcha.DeriveKeyPBKDF2()
+	e.api.pow.derive = func(p altcha.ChallengeParameters, salt, password []byte) ([]byte, error) {
+		n++
+		return real(p, salt, password)
+	}
+	good := e.solve(anna, "book")
+	raw, _ := base64.StdEncoding.DecodeString(good)
+	var pl altcha.Payload
+	json.Unmarshal(raw, &pl)
+	wrong := pl
+	wrong.Solution.Counter++
+	wb, _ := json.Marshal(wrong)
+	forged := pl
+	forged.Challenge.Signature = strings.Repeat("0", len(pl.Challenge.Signature))
+	fb, _ := json.Marshal(forged)
+	enc := base64.StdEncoding.EncodeToString
+
+	if code, _ := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, enc(fb))); code != 400 {
+		t.Errorf("forged signature: %d", code)
+	}
+	if n != 0 {
+		t.Errorf("a forged signature cost %d derivations", n)
+	}
+	e.api.pow.mu.Lock()
+	if left := e.api.pow.perTen[anna]; left != 0 {
+		t.Errorf("a forged signature kept %d replay-cache slots", left)
+	}
+	e.api.pow.mu.Unlock()
+	if code, _ := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, enc(wb))); code != 400 {
+		t.Errorf("wrong solution: %d", code)
+	}
+	if code, _ := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, good)); code != 400 {
+		t.Errorf("the right solution after a wrong try on the same challenge: %d", code)
+	}
+	for i := 0; i < 3; i++ {
+		e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, enc(wb)))
+	}
+	if n != 1 {
+		t.Errorf("one challenge cost %d derivations, want 1", n)
+	}
+	// A forged signature did not use up the real challenge of another payload.
+	if code, _ := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, e.solve(anna, "book"))); code != 202 {
+		t.Errorf("a fresh challenge: %d", code)
+	}
+}
+
+func token(t *testing.T) string {
+	k, _ := keys.Masters{1: make([]byte, 32)}.TenantKey(1, anna)
+	tok, err := keys.Token(k, uuid, keys.Confirm, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+func TestBookAndBackPressure(t *testing.T) {
+	e := newEnv(t)
+	e.push(nil, time.Minute)
+	if code, _ := e.do("POST", "/api/"+anna+"/book", ct, bookBody("2026-12-21T10:00Z/30", e.solve(anna, "book"))); code != 400 {
+		t.Errorf("slot not offered: %d", code)
+	}
+	if code, _ := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, e.solve(anna, "book"))); code != 202 {
+		t.Fatalf("booking: %d", code)
+	}
+	got := e.pull()
+	if len(got) != 1 {
+		t.Fatalf("%d entries", len(got))
+	}
+	en, err := syncapi.ParseEntry(got[0].Bytes)
+	if err != nil || en.Type != "book" || en.Tenant != anna || en.Slot != slot || en.Name != "Guest" {
+		t.Errorf("entry: %+v %v", en, err)
+	}
+	e.now = time.Now().Add(121 * time.Second) // core has not pulled for 121 s
+	if code, _ := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, e.solve(anna, "book"))); code != 503 {
+		t.Errorf("back-pressure: %d", code)
+	}
+	e.now = time.Now()
+	e.push([]string{"manual"}, time.Minute)
+	if code, _ := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, e.solve(anna, "book"))); code != 503 {
+		t.Errorf("booking while paused: %d", code)
+	}
+	for name, c := range map[string]struct {
+		ctype string
+		body  []byte
+		want  int
+	}{
+		"wrong type": {"text/plain", []byte("{}"), 415},
+		"charset":    {"application/json; charset=latin1", []byte("{}"), 415},
+		"too large":  {ct, bytes.Repeat([]byte(" "), 16<<10+1), 413},
+		"bad json":   {ct, []byte(`{"id":1}`), 400},
+	} {
+		if code, _ := e.do("POST", "/api/"+bob+"/book", c.ctype, c.body); code != c.want {
+			t.Errorf("%s: %d, want %d", name, code, c.want)
+		}
+	}
+	// Chunked bodies need a Content-Length.
+	req, _ := http.NewRequest("POST", e.pub.URL+"/api/"+bob+"/book", strings.NewReader("{}"))
+	req.Header.Set("Content-Type", ct)
+	req.ContentLength = -1
+	req.TransferEncoding = []string{"chunked"}
+	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 411 {
+		t.Errorf("chunked: %v %v", err, resp)
+	}
+}
+
+func TestLinks(t *testing.T) {
+	e := newEnv(t)
+	e.push(nil, time.Minute)
+	link := func(route, tok, s string) (int, string) {
+		m := map[string]string{"token": tok, "altcha": e.solve(anna, route)}
+		if s != "" {
+			m["slot"] = s
+		}
+		b, _ := json.Marshal(m)
+		return e.do("POST", "/api/"+anna+"/"+route, ct, b)
+	}
+	tok := token(t)
+	if code, _ := link("confirm", tok, ""); code != 202 {
+		t.Fatalf("confirm: %d", code)
+	}
+	if code, _ := link("confirm", tok, ""); code != 202 {
+		t.Errorf("repeat: %d", code)
+	}
+	if got := e.pull(); len(got) != 1 {
+		t.Errorf("known ID and a repeat: %d entries, want 1", len(got))
+	}
+	k, _ := keys.Masters{1: make([]byte, 32)}.TenantKey(1, anna)
+	unknown, _ := keys.Token(k, "1f8fad5b-d9cb-469f-a165-70867728950e", keys.Cancel, 0)
+	if code, _ := link("cancel", unknown, ""); code != 202 {
+		t.Errorf("unknown ID: %d", code)
+	}
+	if got := e.pull(); len(got) != 0 {
+		t.Errorf("unknown ID queued: %d", len(got))
+	}
+	if code, _ := link("reschedule", tok, "2026-12-21T10:00Z/30"); code != 400 {
+		t.Errorf("reschedule to a slot not offered: %d", code)
+	}
+	// A full repeat filter answers 503 for that page only, never a silent 202.
+	e.api.mu.Lock()
+	full := map[string]time.Time{}
+	for i := 0; i < repeatMax; i++ {
+		full[strings.Repeat("x", i+1)] = e.now
+	}
+	e.api.repeats[anna] = full
+	e.api.mu.Unlock()
+	if code, _ := link("cancel", tok, ""); code != 503 {
+		t.Errorf("full repeat filter: %d, want 503", code)
+	}
+	e.api.mu.Lock()
+	delete(e.api.repeats, anna)
+	e.api.mu.Unlock()
+	nm, _ := keys.NewNoMail(make([]byte, 32))
+	if code, _ := link("nomail", nm.Token("g@example.org"), ""); code != 202 {
+		t.Errorf("nomail: %d", code)
+	}
+	if got := e.pull(); len(got) != 1 {
+		t.Errorf("nomail: %d entries", len(got))
+	}
+}
+
+func TestRestart(t *testing.T) {
+	e := newEnv(t)
+	e.push(nil, time.Minute)
+	r := newEnv(t) // a fresh api: no state until core pushes again
+	if code, _ := r.do("GET", "/api/"+anna+"/slots", "", nil); code != 503 {
+		t.Errorf("after a restart: %d", code)
+	}
+	r.push(nil, time.Minute)
+	if code, _ := r.do("GET", "/api/"+anna+"/slots", "", nil); code != 200 {
+		t.Errorf("after the next push: %d", code)
+	}
+}
+
+// The api's code path holds no CalDAV, SMTP or config code (design 2).
+func TestNoCoreCode(t *testing.T) {
+	out, err := exec.Command("go", "list", "-deps", ".").Output()
+	if err != nil {
+		t.Skip("go list not available:", err)
+	}
+	for _, bad := range []string{"internal/caldav", "internal/slots\n", "internal/config", "net/smtp", "BurntSushi"} {
+		if strings.Contains(string(out)+"\n", bad) {
+			t.Errorf("api depends on %s", strings.TrimSpace(bad))
+		}
+	}
+}

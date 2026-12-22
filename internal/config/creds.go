@@ -149,9 +149,3 @@ func (c *Credentials) Epochs() []int {
 	sort.Ints(e)
 	return e
 }
-
-// LoadAPISyncKey reads anarchy-api's only credential, sync.key. anarchy-api
-// reads no config file and no other credential (design 2, 3.4).
-func LoadAPISyncKey(dir string) ([]byte, error) {
-	return key(dir, "sync.key")
-}

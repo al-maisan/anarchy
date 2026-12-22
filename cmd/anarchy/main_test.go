@@ -18,9 +18,11 @@ func TestRun(t *testing.T) {
 	}{
 		{"no args", nil, exitUsage, "", "usage: anarchy"},
 		{"unknown", []string{"nope"}, exitUsage, "", "unknown subcommand"},
-		{"unknown not echoed", []string{"<x>"}, exitUsage, "", "subcommands: version"},
+		{"unknown not echoed", []string{"<x>"}, exitUsage, "", "subcommands: api, version"},
 		{"version", []string{"version"}, exitOK, "anarchy dev ", ""},
 		{"version extra arg", []string{"version", "x"}, exitUsage, "", "usage: anarchy version"},
+		{"api extra arg", []string{"api", "x"}, exitUsage, "", "usage: anarchy api"},
+		{"api without credentials", []string{"api"}, 1, "", "sync.key"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -14,6 +14,7 @@ import (
 
 	"github.com/al-maisan/anarchy/internal/caldav"
 	"github.com/al-maisan/anarchy/internal/config"
+	"github.com/al-maisan/anarchy/internal/slotenc"
 )
 
 var update = flag.Bool("update", false, "rewrite testdata/vectors.json")
@@ -159,9 +160,9 @@ func TestBusy(t *testing.T) {
 
 func TestEncodeVectors(t *testing.T) {
 	type vector struct {
-		Name    string   `json:"name"`
-		Encoded Encoded  `json:"encoded"`
-		IDs     []string `json:"ids"`
+		Name    string          `json:"name"`
+		Encoded slotenc.Encoded `json:"encoded"`
+		IDs     []string        `json:"ids"`
 	}
 	const z = "Europe/Berlin"
 	mk := func(name string, w config.Windows, busy []Interval) vector {
@@ -170,12 +171,12 @@ func TestEncodeVectors(t *testing.T) {
 		free := Free(p, local(t, z, 2026, 12, 20, 12, 0), busy)
 		var list []string
 		for _, s := range free {
-			list = append(list, ID(s, p.Slot))
+			list = append(list, slotenc.ID(s, p.Slot))
 		}
 		if list == nil {
 			list = []string{}
 		}
-		return vector{name, Encode(free, p.Slot), list}
+		return vector{name, slotenc.Encode(free, p.Slot), list}
 	}
 	got := []vector{
 		mk("empty", config.Windows{}, nil),
@@ -183,7 +184,7 @@ func TestEncodeVectors(t *testing.T) {
 		mk("gaps", config.Windows{Mon: []string{"09:00-12:00", "14:00-16:00"}, Wed: []string{"08:00-09:00"}},
 			[]Interval{{time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 21, 9, 30, 0, 0, time.UTC)}}),
 	}
-	const path = "testdata/vectors.json"
+	const path = "../slotenc/testdata/vectors.json"
 	if *update {
 		b, _ := json.MarshalIndent(got, "", "  ")
 		os.WriteFile(path, append(b, '\n'), 0o644)
@@ -203,17 +204,6 @@ func TestEncodeVectors(t *testing.T) {
 		exp, err := v.Encoded.Expand()
 		if err != nil || !reflect.DeepEqual(exp, v.IDs) {
 			t.Errorf("%s: expand %v, want %v (%v)", v.Name, exp, v.IDs, err)
-		}
-	}
-	for name, e := range map[string]Encoded{
-		"bad base":   {Base: "x", Len: 30, Runs: [][2]int{{0, 1}}},
-		"bad len":    {Base: "2026-12-21T08:00Z", Len: 5, Runs: [][2]int{{0, 1}}},
-		"decreasing": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{60, 1}, {30, 1}}},
-		"zero count": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{0, 0}}},
-		"too many":   {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{0, maxExpand + 1}}},
-	} {
-		if _, err := e.Expand(); err == nil {
-			t.Errorf("%s: expanded", name)
 		}
 	}
 }
