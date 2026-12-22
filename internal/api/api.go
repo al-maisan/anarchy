@@ -32,7 +32,7 @@ const (
 	backPressure = 120 * time.Second // no pull for this long: POST answers 503
 	repeatTTL    = 10 * time.Minute  // a token (and slot) seen again in this time is dropped
 	repeatMax    = 400               // per tenant; full: 503 for that page, never a silent drop
-	hardRate     = 60                // challenges per tenant per minute that raise the difficulty
+	hardRate     = replayPerTen / 10 // challenges per tenant per minute that raise the difficulty (easy ones alone fill at most half the replay cache)
 )
 
 // Pause reasons under which slots are still served (with new bookings off)

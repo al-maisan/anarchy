@@ -273,6 +273,9 @@ func TestOneDerivationPerChallenge(t *testing.T) {
 	if left := e.api.pow.perTen[anna]; left != 0 {
 		t.Errorf("a forged signature kept %d replay-cache slots", left)
 	}
+	if len(e.api.pow.failed) != 0 {
+		t.Error("a forged signature was remembered")
+	}
 	e.api.pow.mu.Unlock()
 	if code, _ := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, enc(wb))); code != 400 {
 		t.Errorf("wrong solution: %d", code)
@@ -286,6 +289,15 @@ func TestOneDerivationPerChallenge(t *testing.T) {
 	if n != 1 {
 		t.Errorf("one challenge cost %d derivations, want 1", n)
 	}
+	e.api.pow.mu.Lock()
+	if len(e.api.pow.failed) != 1 || e.api.pow.perTen[anna] != 0 {
+		t.Errorf("after a wrong solution: %d failed, %d replay slots", len(e.api.pow.failed), e.api.pow.perTen[anna])
+	}
+	e.api.pow.sweep(e.api.pow.elapsed() + challengeTTL + time.Second)
+	if len(e.api.pow.failed) != 0 {
+		t.Error("an expired failed challenge is kept")
+	}
+	e.api.pow.mu.Unlock()
 	// A forged signature did not use up the real challenge of another payload.
 	if code, _ := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, e.solve(anna, "book"))); code != 202 {
 		t.Errorf("a fresh challenge: %d", code)
@@ -429,5 +441,46 @@ func TestNoCoreCode(t *testing.T) {
 		if strings.Contains(string(out)+"\n", bad) {
 			t.Errorf("api depends on %s", strings.TrimSpace(bad))
 		}
+	}
+}
+
+// Issue #72: wrong solutions on challenges of ours take no place in the
+// replay cache, so replayPerTen junk posts cannot block a page.
+func TestWrongSolutionsKeepNoSlot(t *testing.T) {
+	e := newEnv(t)
+	e.push(nil, time.Minute)
+	for i := 0; i < replayPerTen; i++ {
+		code, body := e.do("GET", "/api/"+anna+"/challenge/book", "", nil)
+		if code != 200 {
+			t.Fatalf("challenge %d: %d", i, code)
+		}
+		var c altcha.Challenge
+		json.Unmarshal([]byte(body), &c)
+		b, _ := json.Marshal(altcha.Payload{Challenge: c, Solution: altcha.Solution{Counter: 1, DerivedKey: strings.Repeat("00", 32)}})
+		if code, _ := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, base64.StdEncoding.EncodeToString(b))); code != 400 {
+			t.Fatalf("junk %d: %d", i, code)
+		}
+	}
+	e.api.pow.mu.Lock()
+	kept := e.api.pow.perTen[anna]
+	e.api.pow.mu.Unlock()
+	if kept != 0 {
+		t.Errorf("after junk: %d replay slots kept", kept)
+	}
+	e.now = e.now.Add(61 * time.Second) // past the challenge rate window, so the next ones are easy again
+	if code, body := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, e.solve(anna, "book"))); code != 202 {
+		t.Errorf("good booking after junk: %d %s", code, body)
+	}
+	l, _ := json.Marshal(map[string]string{"token": token(t), "altcha": e.solve(anna, "cancel")})
+	if code, body := e.do("POST", "/api/"+anna+"/cancel", ct, l); code != 202 {
+		t.Errorf("good cancel after junk: %d %s", code, body)
+	}
+}
+
+// The hard prefix starts before easy challenges alone could fill the
+// tenant's replay cache within a challenge's life.
+func TestHardBeforeCacheFull(t *testing.T) {
+	if easy := hardRate * int(challengeTTL/time.Minute); easy > replayPerTen/2 {
+		t.Errorf("%d easy challenges per %v, cache %d", easy, challengeTTL, replayPerTen)
 	}
 }

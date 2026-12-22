@@ -21,6 +21,9 @@ import (
 // so a challenge is refused on another page or route, after challengeTTL,
 // and after a restart. A solved challenge is remembered until it expires;
 // when the replay cache is full, new solutions are refused (fail closed).
+// A wrong solution does not take a place in that cache (else free junk
+// posts could fill it); its challenge is kept in a separate set, so a
+// second try costs no second key derivation.
 
 const (
 	challengeTTL  = 5 * time.Minute
@@ -30,6 +33,7 @@ const (
 	prefixHard    = "000" // about 4,096 tries, when a tenant's rate is high
 	replayPerTen  = 200   // solved challenges kept per tenant
 	replayTotal   = 20000 // and in all
+	failedTotal   = 20000 // challenges of ours with a wrong solution, remembered (in all)
 	maxPayloadB64 = 2048
 )
 
@@ -46,9 +50,10 @@ type pow struct {
 	started time.Time
 	now     func() time.Time
 	mu      sync.Mutex
-	used    map[string]usedEntry // challenge signature → when it expires
+	used    map[string]usedEntry // challenge signature → when it expires (solved, or being checked)
 	perTen  map[string]int
-	derive  altcha.DeriveKeyFunc // PBKDF2; a field so tests can count derivations
+	failed  map[string]time.Duration // signature of ours with a wrong solution → when it expires
+	derive  altcha.DeriveKeyFunc     // PBKDF2; a field so tests can count derivations
 }
 
 type usedEntry struct {
@@ -61,7 +66,7 @@ func newPoW(now func() time.Time) (*pow, error) {
 	if _, err := rand.Read(k); err != nil {
 		return nil, err
 	}
-	return &pow{key: hex.EncodeToString(k), started: now(), now: now, used: map[string]usedEntry{}, perTen: map[string]int{}, derive: altcha.DeriveKeyPBKDF2()}, nil
+	return &pow{key: hex.EncodeToString(k), started: now(), now: now, used: map[string]usedEntry{}, perTen: map[string]int{}, failed: map[string]time.Duration{}, derive: altcha.DeriveKeyPBKDF2()}, nil
 }
 
 func (p *pow) elapsed() time.Duration { return p.now().Sub(p.started) }
@@ -118,11 +123,15 @@ func (p *pow) verify(b64, tenant, route string) error {
 	if !ok || at > now || now-at > challengeTTL {
 		return errPoW
 	}
-	// Reserve the challenge before the one key derivation: a replay, or a
-	// second try on the same challenge (also with a wrong solution), is
-	// refused without any derivation. A full cache refuses (fail closed).
+	// Reserve the challenge before the one key derivation: a replay, a
+	// second try on a challenge that failed, or one being checked right now,
+	// is refused without any derivation. A full cache refuses (fail closed).
 	p.mu.Lock()
 	p.sweep(now)
+	if _, bad := p.failed[c.Signature]; bad {
+		p.mu.Unlock()
+		return errPoW
+	}
 	if _, seen := p.used[c.Signature]; seen {
 		p.mu.Unlock()
 		return errReplayed
@@ -144,17 +153,20 @@ func (p *pow) verify(b64, tenant, route string) error {
 	if err == nil && res.Verified {
 		return nil
 	}
-	// A forged signature does not use up a challenge of ours: drop the
-	// reservation. A valid one with a wrong solution keeps it (one try per
-	// challenge).
-	if res.InvalidSignature == nil || *res.InvalidSignature {
-		p.mu.Lock()
-		if e, ok := p.used[c.Signature]; ok {
-			delete(p.used, c.Signature)
-			p.perTen[e.tenant]--
-		}
-		p.mu.Unlock()
+	// Not solved: the reservation is dropped, so it never holds a place in
+	// the replay cache. A challenge of ours (valid signature) goes to the
+	// failed set: one try per challenge. A forged signature is not kept
+	// (forging is free, so it could fill the set). A full set keeps
+	// nothing more: a retry then costs one more derivation, no more.
+	p.mu.Lock()
+	if e, ok := p.used[c.Signature]; ok {
+		delete(p.used, c.Signature)
+		p.perTen[e.tenant]--
 	}
+	if res.InvalidSignature != nil && !*res.InvalidSignature && len(p.failed) < failedTotal {
+		p.failed[c.Signature] = at + challengeTTL
+	}
+	p.mu.Unlock()
 	return errPoW
 }
 
@@ -165,6 +177,11 @@ func (p *pow) sweep(now time.Duration) {
 		if e.expires < now {
 			delete(p.used, sig)
 			p.perTen[e.tenant]--
+		}
+	}
+	for sig, exp := range p.failed {
+		if exp < now {
+			delete(p.failed, sig)
 		}
 	}
 }
