@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package mail
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+)
+
+// The English mail texts: every string of the mails is here (one file per
+// language, design 3.2). The texts are fixed; only the page title, the
+// tenant's display name, times and links vary, and in the tenant's notice
+// the guest's own data. A guest's name or note never appears in a mail to
+// the guest.
+
+// Slot is the booked time as shown in mails.
+type Slot struct {
+	Start  time.Time
+	Length time.Duration
+	Zone   *time.Location
+}
+
+func (s Slot) String() string {
+	t := s.Start.In(s.Zone)
+	return fmt.Sprintf("%s, %d minutes (%s)", t.Format("Monday, 2 January 2006, 15:04"), int(s.Length/time.Minute), s.Zone.String())
+}
+
+// Text is one rendered mail: subject and text/plain body.
+type Text struct{ Subject, Body string }
+
+const replyNote = "To cancel or move this booking, use the links in this mail. Answers through the buttons of your calendar app are not read by the booking system; a plain reply to this mail reaches a person."
+
+// link checks a link core built (https, no space or line break).
+func link(u string) (string, error) {
+	if !strings.HasPrefix(u, "https://") || strings.ContainsAny(u, " \t\r\n\"<>") || len(u) > 2048 {
+		return "", errors.New("mail: bad link")
+	}
+	return u, nil
+}
+
+func links(us ...string) error {
+	for _, u := range us {
+		if _, err := link(u); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ConfirmText is the double opt-in mail to the guest (design 3.5 step 2):
+// the slot (from the checked slot), the confirm link and the "never mail
+// me again" link; no guest-supplied text.
+func ConfirmText(title string, s Slot, confirmURL, noMailURL string, lifetime time.Duration) (Text, error) {
+	if err := links(confirmURL, noMailURL); err != nil {
+		return Text{}, err
+	}
+	return Text{
+		Subject: "Please confirm your booking: " + title,
+		Body: "Someone asked to book this time with your address:\n\n" +
+			"  " + title + "\n  " + s.String() + "\n\n" +
+			fmt.Sprintf("To confirm, open this link within %d minutes:\n\n  %s\n\n", int(lifetime/time.Minute), confirmURL) +
+			"If you did not ask for this, do nothing: without a confirmation nothing is booked.\n\n" +
+			"Never mail me again (also no other booking pages of this service):\n  " + noMailURL + "\n",
+	}, nil
+}
+
+// BookedText is the guest's confirmation (it carries the event).
+func BookedText(title, host string, s Slot, cancelURL, rescheduleURL, videoURL string) (Text, error) {
+	if err := links(cancelURL, rescheduleURL); err != nil {
+		return Text{}, err
+	}
+	video := ""
+	if videoURL != "" {
+		if err := links(videoURL); err != nil {
+			return Text{}, err
+		}
+		video = "Video room:\n  " + videoURL + "\n\n"
+	}
+	return Text{
+		Subject: "Booked: " + title,
+		Body: "Your booking with " + host + " is confirmed:\n\n  " + title + "\n  " + s.String() + "\n\n" + video +
+			"Cancel:\n  " + cancelURL + "\n\nMove to another time:\n  " + rescheduleURL + "\n\n" + replyNote + "\n",
+	}, nil
+}
+
+// NoticeText is the tenant's notice of a new booking: the guest's name,
+// address and note, and the tenant's own cancel and move links.
+func NoticeText(title, guestName, guestEmail, note string, s Slot, cancelURL, rescheduleURL, videoURL string) (Text, error) {
+	if err := links(cancelURL, rescheduleURL); err != nil {
+		return Text{}, err
+	}
+	video := ""
+	if videoURL != "" {
+		if err := links(videoURL); err != nil {
+			return Text{}, err
+		}
+		video = "Video room:\n  " + videoURL + "\n\n"
+	}
+	n := "(no note)"
+	if note != "" {
+		n = note
+	}
+	return Text{
+		Subject: "New booking: " + title,
+		Body: "A new booking on your page " + title + ":\n\n  " + s.String() + "\n  Guest: " + guestName + " <" + guestEmail + ">\n  Note: " + n + "\n\n" + video +
+			"Cancel (the guest is told):\n  " + cancelURL + "\n\nMove to another time (the guest is told):\n  " + rescheduleURL + "\n\n" + replyNote + "\n",
+	}, nil
+}
+
+// ExpiredText answers a confirm link used after its lifetime.
+func ExpiredText(title, pageURL string) (Text, error) {
+	if err := links(pageURL); err != nil {
+		return Text{}, err
+	}
+	return Text{
+		Subject: "Link expired: " + title,
+		Body:    "The link you used has expired, so nothing was booked.\n\nTo book, please choose a time again:\n  " + pageURL + "\n",
+	}, nil
+}
