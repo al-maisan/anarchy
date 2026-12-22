@@ -29,5 +29,15 @@ keys as `master/<epoch>` and the Radicale service passwords as
 score at most 1.5 in `systemd-analyze security`, the table loads, the rules
 check fails closed, and the Caddyfile is valid.
 
+## Radicale
+
+`radicale/rights` is the rights file of design 3.17: a service user
+`svc_<user>` reads only `<user>/calendar` and reads and writes only
+`<user>/bookings`; everybody else gets what Radicale's "owner only" gives.
+Switch Radicale once to it (`[rights] type = from_file`,
+`file = /etc/radicale/rights` or where you put it) and restart Radicale
+once; adding a tenant never changes it. Own rules go after the third rule,
+at your own risk. `make radicale` runs the rights tests against it.
+
 Not here yet: the firewall watchdog and the nginx example (#37), the alert
 sender (#33), the setup script and install guide (#36).

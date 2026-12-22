@@ -5,16 +5,22 @@
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 LDFLAGS := -s -w -X github.com/al-maisan/anarchy/internal/buildinfo.version=$(VERSION)
 
-.PHONY: ci build test test-scripts fuzz lint vuln spdx licences repro secrets go-version examples hooks clean
+.PHONY: ci build test test-scripts fuzz lint vuln spdx licences repro secrets go-version examples radicale hooks clean
 
 # Everything CI runs (except the daily go-version check and the
 # vulnerability-reporting check); run it before every push.
-ci: lint test test-scripts fuzz spdx licences vuln build repro secrets examples
+ci: lint test test-scripts fuzz spdx licences vuln build repro secrets examples radicale
 
 # The deployment examples parse, score and fail closed (systemd-analyze,
 # nft, caddy where available; REQUIRE_TOOLS=1 makes a missing tool fail).
 examples:
 	scripts/check-examples.sh
+
+# Integration tests against a throwaway Radicale with the shipped rights
+# file (design 6). Needs python3 and network (pip), or RADICALE_PYTHON
+# pointing at a Python with the pinned Radicale.
+radicale:
+	scripts/radicale-test.sh
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/anarchy ./cmd/anarchy

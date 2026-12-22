@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: MIT
+#
+# Radicale rights for anarchy (design 3.17). Install once with
+# `[rights] type = from_file` and `file = <this file>`, restart Radicale
+# once; `tenant add` never changes it. Radicale reads it at start; the first
+# rule whose user and collection both match wins.
+#
+# Rules 1-3: a service user svc_<user> reads only <user>/calendar, reads and
+# writes only <user>/bookings (and may create it), and nothing else.
+# Rules 4-6: what Radicale's "owner only" does for everybody else.
+# Own rules go after rule 3, at your own risk (the live probe checks).
+
+[svc-calendar]
+user: svc_(.+)
+collection: {0}/calendar
+permissions: r
+
+[svc-bookings]
+user: svc_(.+)
+collection: {0}/bookings(/.*)?
+permissions: rw
+
+[svc-nothing-else]
+user: svc_.*
+collection: .*
+permissions:
+
+[root]
+user: .+
+collection:
+permissions: R
+
+[principal]
+user: .+
+collection: {user}
+permissions: RW
+
+[collections]
+user: .+
+collection: {user}/[^/]+
+permissions: rw

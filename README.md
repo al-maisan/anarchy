@@ -24,7 +24,10 @@ shellcheck), `make test`, `make test-scripts`, `make fuzz` (every `Fuzz…`
 target for a short time; CI runs it in 4 parallel shards), `make spdx` (licence line of
 every source file), `make licences` (licence allow-list of Go
 dependencies), `make vuln` (govulncheck), `make repro` (two builds must be
-byte-identical), `make secrets` (gitleaks over the git history), `make go-version`
+byte-identical), `make secrets` (gitleaks over the git history), `make examples`
+(the deployment examples), `make radicale` (integration tests against a
+throwaway Radicale 3.5.3 with the shipped rights file; needs python3 and
+network), `make go-version`
 (fails when a newer Go patch release of the pinned toolchain is out; CI
 runs it daily).
 

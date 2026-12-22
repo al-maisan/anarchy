@@ -142,11 +142,34 @@ jobs:
       - run: GOBIN="$RUNNER_TEMP/bin" go install github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9
       - run: PATH="$RUNNER_TEMP/bin:$PATH" REQUIRE_TOOLS=1 make examples
 
+  # Integration tests against a throwaway Radicale (design 6): the pinned
+  # version (scripts/radicale/requirements.txt, installed by hash), the
+  # shipped rights file, synthetic users, 127.0.0.1 only. No secret.
+  radicale:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-${{ runner.os }}-
+      - run: make radicale
+
   # The check the ruleset on main requires: green only when every job above
   # succeeded (a failed, cancelled or skipped job fails it).
   test:
     if: always()
-    needs: [checks, scripts, fuzz, repro, examples]
+    needs: [checks, scripts, fuzz, repro, examples, radicale]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
