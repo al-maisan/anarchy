@@ -121,6 +121,10 @@ func (w Windows) days() ([7][][2]int, error) {
 	return out, nil
 }
 
+// Days returns the windows per weekday, Sunday first, as [start, end)
+// minutes of the day, sorted and checked.
+func (w Windows) Days() ([7][][2]int, error) { return w.days() }
+
 // maxSlots is an upper bound of the slots in the horizon: the most slots
 // in horizon+1 consecutive days (today counts), over every start weekday,
 // plus an hour of slots for each of the at most two days a year that are 25

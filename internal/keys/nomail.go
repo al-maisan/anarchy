@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"regexp"
 	"strings"
 
 	"github.com/al-maisan/anarchy/internal/fields"
@@ -68,9 +69,16 @@ func NoMailTokenForm(t string) bool {
 	if _, err := hex.DecodeString(h); err != nil {
 		return false
 	}
+	// Exactly 43 base64url characters: the decoder skips CR and LF even in
+	// strict mode, so without this a token could be spelt many ways.
+	if !macRe.MatchString(m) {
+		return false
+	}
 	b, err := b64.Strict().DecodeString(m)
 	return err == nil && len(b) == sha256.Size
 }
+
+var macRe = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
 
 // VerifyToken returns the list hash of a valid never-mail token.
 func (n *NoMail) VerifyToken(t string) (string, bool) {

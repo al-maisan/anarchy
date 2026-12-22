@@ -235,6 +235,7 @@ func TestNoMail(t *testing.T) {
 	for name, bad := range map[string]string{
 		"other hash": forged, "upper hash": strings.ToUpper(tok[:64]) + tok[64:],
 		"no dot": strings.Replace(tok, ".", "", 1), "short hash": tok[2:], "padded": tok + "=",
+		"cr in mac": tok[:70] + "\r" + tok[70:], "lf in mac": tok[:70] + "\n" + tok[70:], "crlf at end": tok + "\r\n",
 	} {
 		if _, ok := n.VerifyToken(bad); ok {
 			t.Errorf("%s: verifies", name)

@@ -30,7 +30,8 @@ FUZZTIME ?= 10s
 fuzz:
 	for t in gate:FuzzParseCommit gate:FuzzParseTag gate:FuzzParseArmor gate:FuzzCheckSignaturePacket \
 		gate:FuzzScan config:FuzzParseMain keys:FuzzVerify keys:FuzzNoMailVerify \
-		request:FuzzDecodeBook request:FuzzDecodeLink syncapi:FuzzParseEntry syncapi:FuzzDecodeInbox; do \
+		request:FuzzDecodeBook request:FuzzDecodeLink syncapi:FuzzParseEntry syncapi:FuzzDecodeInbox \
+		caldav:FuzzParseCalendar caldav:FuzzParseMultistatus; do \
 		go test -run='^$$' -fuzz="^$${t#*:}$$" -fuzztime=$(FUZZTIME) ./internal/$${t%%:*}/ || exit 1; \
 	done
 
