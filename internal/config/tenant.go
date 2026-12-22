@@ -125,15 +125,17 @@ func (w Windows) days() ([7][][2]int, error) {
 // minutes of the day, sorted and checked.
 func (w Windows) Days() ([7][][2]int, error) { return w.days() }
 
-// maxSlots is an upper bound of the slots in the horizon: the most slots
-// in horizon+1 consecutive days (today counts), over every start weekday,
-// plus an hour of slots for each of the at most two days a year that are 25
-// hours long (DST).
-func maxSlots(days [7][][2]int, slot time.Duration, horizon time.Duration) int {
+// maxRuns is an upper bound of the runs in the encoded slots (design 3.5)
+// over the horizon: a window of k slots gives at most (k+1)/2 runs (every
+// second slot taken), so windows of one slot each give one run per slot.
+// It takes the most runs in horizon+1 consecutive days (today counts), over
+// every start weekday, plus the runs of an hour of slots for each of the at
+// most two days a year that are 25 hours long (DST).
+func maxRuns(days [7][][2]int, slot time.Duration, horizon time.Duration) int {
 	per := [7]int{}
 	for d, ws := range days {
 		for _, w := range ws {
-			per[d] += (w[1] - w[0]) / int(slot.Minutes())
+			per[d] += ((w[1]-w[0])/int(slot.Minutes()) + 1) / 2
 		}
 	}
 	n := int(horizon.Hours()/24) + 1
@@ -145,7 +147,7 @@ func maxSlots(days [7][][2]int, slot time.Duration, horizon time.Duration) int {
 		}
 		best = max(best, sum)
 	}
-	return best + 2*60/int(slot.Minutes())
+	return best + (2*60/int(slot.Minutes())+1)/2 + 2 // the two DST hours: their slots, and a split run each
 }
 
 // ForTenant returns a copy of the operator defaults that a tenant file may
@@ -218,8 +220,8 @@ func (s *Settings) checkRanges(m *Main) error {
 	if err != nil {
 		return err
 	}
-	if n := maxSlots(days, s.SlotLength.D(), s.Horizon.D()); (n+1)/2*bytesPerRun+publicConfigMax > publicDataMax {
-		return fmt.Errorf("windows, slot_length and horizon give up to %d slots, more than fit the %d KB of public data", n, publicDataMax>>10)
+	if n := maxRuns(days, s.SlotLength.D(), s.Horizon.D()); n*bytesPerRun+publicConfigMax > publicDataMax {
+		return fmt.Errorf("windows, slot_length and horizon give up to %d runs of slots, more than fit the %d KB of public data", n, publicDataMax>>10)
 	}
 	if s.VideoURLTemplate != "" {
 		if err := checkVideoTemplate(s.VideoURLTemplate, m.VideoHosts); err != nil {
@@ -270,6 +272,9 @@ func (s *Settings) checkTexts(required bool) error {
 // checkVideoTemplate: https, exactly one {room}, in the path, a host from
 // the operator's list (design 3.3).
 func checkVideoTemplate(t string, hosts []string) error {
+	if !fields.PrintableASCII(t) {
+		return errors.New("only printable ASCII (the event writer's rule): no space, no control or non-ASCII character")
+	}
 	if strings.Count(t, "{room}") != 1 {
 		return errors.New("want exactly one {room}")
 	}

@@ -557,14 +557,23 @@ func TestHostileText(t *testing.T) {
 func TestHostileWriter(t *testing.T) {
 	g := newRig(t)
 	id, _ := keys.NewRequestID()
-	for _, s := range []string{"x\r\nX-INJ:1", "a\nEND:VEVENT\nBEGIN:VEVENT\nUID:evil", "q\"\r\n:mailto:x@example.org;X-INJ=1"} {
-		r := &req{&core.Request{ID: id, Epoch: 2}, Data{Slot: slotA, Name: s, Email: "guest@example.net", Note: s, Organizer: "booking@example.org", OrganizerName: s}}
-		ics, err := g.m.event(r)
+	mk := func(s string) *req {
+		return &req{&core.Request{ID: id, Epoch: 2}, Data{Slot: slotA, Name: s, Email: "guest@example.net", Note: s, Organizer: "booking@example.org", OrganizerName: s}}
+	}
+	// Line breaks of any kind: the writer refuses them (#76).
+	for _, s := range []string{"x\r\nX-INJ:1", "a\nEND:VEVENT\nBEGIN:VEVENT\nUID:evil", "a\u2028X-INJ:1", "a\u0085b", "a\vb"} {
+		if _, err := g.m.event(mk(s)); err == nil || !strings.Contains(err.Error(), "not allowed") {
+			t.Errorf("%q: %v", s, err)
+		}
+	}
+	// Quotes, colons and semicolons stay inside their values.
+	for _, s := range []string{`q";:mailto:x@example.org;X-INJ=1`, `\;,\n`, "^'^n"} {
+		ics, err := g.m.event(mk(s))
 		if err != nil {
 			t.Fatal(err)
 		}
 		evs, err := caldav.ParseCalendar(ics)
-		if err != nil || len(evs) != 1 || evs[0].UID != id || strings.Contains(ics, "\r\nX-INJ") || strings.Contains(ics, "\r\nUID:evil") || strings.Contains(ics, "\r\nEND:VEVENT\r\nBEGIN:VEVENT") {
+		if err != nil || len(evs) != 1 || evs[0].UID != id || strings.Contains(ics, ";X-INJ=1:") || strings.Contains(ics, "\r\nX-INJ") {
 			t.Errorf("%q: %v %+v\n%s", s, err, evs, ics)
 		}
 	}

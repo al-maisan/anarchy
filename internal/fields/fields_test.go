@@ -66,6 +66,38 @@ func TestAddress(t *testing.T) {
 	}
 }
 
+// The domain of an address is a host name (#76); each refusal names its
+// rule.
+func TestAddressDomain(t *testing.T) {
+	for in, want := range map[string]string{
+		"a@localhost":    "domain: not a full host name",
+		"a@[127.0.0.1]":  "domain: not a lower-case host name",
+		"a@1.2.3.4":      "domain: last label is all digits (an IP address?)",
+		"a@ex!ample.org": "domain: not a lower-case host name",
+		"a@-x-.example":  "domain: not a lower-case host name",
+		"a@x_y.example":  "domain: not a lower-case host name",
+		"a@example.123":  "domain: last label is all digits (an IP address?)",
+	} {
+		if err := Address(in); err == nil || err.Error() != want {
+			t.Errorf("Address(%q) = %v, want %q", in, err, want)
+		}
+	}
+	for _, ok := range []string{"a@Example.ORG", "a@mail.example.org", "a@x1.example", "a@example.c0m", "a@123.example.org"} {
+		if err := Address(ok); err != nil {
+			t.Errorf("Address(%q) = %v", ok, err)
+		}
+	}
+}
+
+func TestPrintableASCII(t *testing.T) {
+	for in, ok := range map[string]bool{"": true, "https://a.example/x?y=1&z=~": true, "a b": false, "a\x7f": false,
+		"a\x00": false, "\u00e4": false, "a\u2028": false, "\xff": false, "!~": true} {
+		if PrintableASCII(in) != ok {
+			t.Errorf("PrintableASCII(%q) != %v", in, ok)
+		}
+	}
+}
+
 func TestHostname(t *testing.T) {
 	for in, ok := range map[string]bool{
 		"example.org":      true,
@@ -77,6 +109,9 @@ func TestHostname(t *testing.T) {
 		"a..example.org":   false,
 		"a_b.example.org":  false,
 		"example.org.":     false,
+		"1.2.3.4":          false,
+		"a.123":            false,
+		"123.example.org":  true,
 		"":                 false,
 	} {
 		if err := Hostname(in); (err == nil) != ok {

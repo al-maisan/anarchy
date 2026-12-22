@@ -27,6 +27,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/al-maisan/anarchy/internal/caldav"
+	"github.com/al-maisan/anarchy/internal/fields"
 )
 
 const uid = "0f8fad5b-d9cb-469f-a165-70867728950e"
@@ -98,6 +99,41 @@ func TestICS(t *testing.T) {
 	}
 	if _, err := event().ICS("PUBLISH"); err == nil {
 		t.Error("unknown method written")
+	}
+}
+
+// Control characters and Unicode line breaks never reach the event (#76):
+// the writer refuses what the field rules refuse, in every text; only the
+// description may hold "\n". The video URL is printable ASCII.
+func TestICSRefusesControls(t *testing.T) {
+	set := map[string]func(e *Event, s string){
+		"organizer name": func(e *Event, s string) { e.OrganizerName = s },
+		"attendee name":  func(e *Event, s string) { e.AttendeeName = s },
+		"summary":        func(e *Event, s string) { e.Summary = s },
+		"description":    func(e *Event, s string) { e.Description = s },
+		"note":           func(e *Event, s string) { e.Note = s },
+		"mark":           func(e *Event, s string) { e.Mark = s },
+	}
+	for name, f := range set {
+		for _, c := range []string{"\u2028", "\u2029", "\u0085", "\v", "\f", "\u001e", "\x00", "\r", "\t", "\u200b"} {
+			e := event()
+			f(e, "a"+c+"b")
+			if _, err := e.ICS(""); err == nil || !strings.Contains(err.Error(), "not allowed") {
+				t.Errorf("%s with %U: %v", name, []rune(c)[0], err)
+			}
+		}
+		e := event()
+		f(e, "a\nb")
+		if _, err := e.ICS(""); (err == nil) != (name == "description") {
+			t.Errorf("%s with a newline: %v", name, err)
+		}
+	}
+	for _, u := range []string{"https://meet.example.org/a\u2028b", "https://meet.example.org/a b", "https://meet.example.org/ä", "https://meet.example.org/a\x7f"} {
+		e := event()
+		e.VideoURL = u
+		if _, err := e.ICS(""); err == nil || err.Error() != "ics: bad video URL" {
+			t.Errorf("video %q: %v", u, err)
+		}
 	}
 }
 
@@ -543,6 +579,21 @@ func FuzzICS(f *testing.F) {
 		if !utf8.ValidString(name) || !utf8.ValidString(summary) || !utf8.ValidString(desc) || !utf8.ValidString(note) {
 			if err == nil {
 				t.Fatal("invalid UTF-8 written")
+			}
+			return
+		}
+		// Only what the field rules allow; the description may hold "\n".
+		allowed := func(s string, nl bool) bool {
+			for _, r := range s {
+				if !fields.Allowed(r) && (!nl || r != '\n') {
+					return false
+				}
+			}
+			return true
+		}
+		if !allowed(name, false) || !allowed(summary, false) || !allowed(desc, true) || !allowed(note, false) {
+			if err == nil || !strings.Contains(err.Error(), "not allowed") {
+				t.Fatalf("a refused character written: %v", err)
 			}
 			return
 		}

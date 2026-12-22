@@ -18,10 +18,12 @@ var ErrNotExpanded = errors.New("calendar answer is not expanded")
 
 // Caps of one calendar object (design 3.12).
 const (
-	maxObject     = 256 << 10
-	maxLine       = 8 << 10
-	maxComponents = 1000
-	maxNesting    = 8
+	// One daily event over a 365-day horizon expands to 367 instances;
+	// with two alarms each that is about 400 KB.
+	maxObject  = 1 << 20
+	maxLine    = 8 << 10
+	maxVEvents = 2000 // per object: the busy-calendar guideline (3.17)
+	maxNesting = 8
 )
 
 // Event is one event instance as needed for busy times. An all-day event
@@ -157,7 +159,7 @@ func ParseCalendar(data string) ([]Event, error) {
 	var events []Event
 	var stack []string
 	var cur map[string]property
-	comps := 0
+	vevents := 0
 	for _, l := range lines {
 		p, err := parseLine(l)
 		if err != nil {
@@ -165,12 +167,14 @@ func ParseCalendar(data string) ([]Event, error) {
 		}
 		switch p.name {
 		case "BEGIN":
-			comps++
-			if comps > maxComponents || len(stack) >= maxNesting {
-				return nil, errors.New("ical: too many or too deep components")
+			if len(stack) >= maxNesting {
+				return nil, errors.New("ical: components nested too deep")
 			}
 			stack = append(stack, strings.ToUpper(p.value))
 			if stack[len(stack)-1] == "VEVENT" {
+				if vevents++; vevents > maxVEvents {
+					return nil, errors.New("ical: too many events in one object")
+				}
 				cur = map[string]property{}
 			}
 			continue
@@ -231,6 +235,9 @@ func event(props map[string]property) (Event, error) {
 		end = start.AddDate(0, 0, 1) // a date alone: that one day
 	} else {
 		end = start // a date-time alone: an instant (RFC 5545 3.6.1)
+	}
+	if date && !end.After(start) {
+		end = start.AddDate(0, 0, 1) // an all-day event never blocks less than its day
 	}
 	if end.Before(start) {
 		return e, errors.New("ical: event ends before it starts")

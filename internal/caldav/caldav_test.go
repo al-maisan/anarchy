@@ -56,26 +56,49 @@ func TestParseCalendar(t *testing.T) {
 		data string
 		want error
 	}{
-		"rrule":          {cal(ev("DTSTART:20261221T090000Z", "RRULE:FREQ=DAILY")), ErrNotExpanded},
-		"rdate":          {cal(ev("DTSTART:20261221T090000Z", "RDATE:20261222T090000Z")), ErrNotExpanded},
-		"tzid":           {cal(ev("DTSTART;TZID=Europe/Berlin:20261221T090000", "DTEND:20261221T100000Z")), ErrNotExpanded},
-		"floating":       {cal(ev("DTSTART:20261221T090000", "DTEND:20261221T100000")), ErrNotExpanded},
-		"no dtstart":     {cal(ev("DTEND:20261221T100000Z")), nil},
-		"end before":     {cal(ev("DTSTART:20261221T100000Z", "DTEND:20261221T090000Z")), nil},
-		"mixed types":    {cal(ev("DTSTART;VALUE=DATE:20261221", "DTEND:20261221T100000Z")), nil},
-		"bad duration":   {cal(ev("DTSTART:20261221T090000Z", "DURATION:-PT1H")), nil},
-		"unbalanced":     {"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nEND:VCALENDAR\r\n", nil},
-		"unterminated":   {"BEGIN:VCALENDAR\r\n", nil},
-		"no value":       {cal("BEGIN:VEVENT\r\nDTSTART\r\nEND:VEVENT\r\n"), nil},
-		"open quote":     {cal(ev("DTSTART:20261221T090000Z", "X;A=\"b:c")), nil},
-		"long line":      {cal(ev("DTSTART:20261221T090000Z", "SUMMARY:"+strings.Repeat("x", maxLine))), nil},
-		"too large":      {strings.Repeat("X:y\r\n", maxObject/5+1), nil},
-		"too many comps": {cal(strings.Repeat("BEGIN:VALARM\r\nEND:VALARM\r\n", maxComponents+1)), nil},
-		"too deep":       {strings.Repeat("BEGIN:X\r\n", maxNesting+1), nil},
+		"rrule":           {cal(ev("DTSTART:20261221T090000Z", "RRULE:FREQ=DAILY")), ErrNotExpanded},
+		"rdate":           {cal(ev("DTSTART:20261221T090000Z", "RDATE:20261222T090000Z")), ErrNotExpanded},
+		"tzid":            {cal(ev("DTSTART;TZID=Europe/Berlin:20261221T090000", "DTEND:20261221T100000Z")), ErrNotExpanded},
+		"floating":        {cal(ev("DTSTART:20261221T090000", "DTEND:20261221T100000")), ErrNotExpanded},
+		"no dtstart":      {cal(ev("DTEND:20261221T100000Z")), nil},
+		"end before":      {cal(ev("DTSTART:20261221T100000Z", "DTEND:20261221T090000Z")), nil},
+		"mixed types":     {cal(ev("DTSTART;VALUE=DATE:20261221", "DTEND:20261221T100000Z")), nil},
+		"bad duration":    {cal(ev("DTSTART:20261221T090000Z", "DURATION:-PT1H")), nil},
+		"unbalanced":      {"BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nEND:VCALENDAR\r\n", nil},
+		"unterminated":    {"BEGIN:VCALENDAR\r\n", nil},
+		"no value":        {cal("BEGIN:VEVENT\r\nDTSTART\r\nEND:VEVENT\r\n"), nil},
+		"open quote":      {cal(ev("DTSTART:20261221T090000Z", "X;A=\"b:c")), nil},
+		"long line":       {cal(ev("DTSTART:20261221T090000Z", "SUMMARY:"+strings.Repeat("x", maxLine))), nil},
+		"too large":       {strings.Repeat("X:y\r\n", maxObject/5+1), nil},
+		"too many events": {cal(strings.Repeat(ev("DTSTART:20261221T090000Z"), maxVEvents+1)), nil},
+		"too deep":        {strings.Repeat("BEGIN:X\r\n", maxNesting+1), nil},
 	} {
 		_, err := ParseCalendar(c.data)
 		if err == nil || (c.want != nil && !errors.Is(err, c.want)) {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// The caps fit a 365-day horizon (#76): a daily event with two alarms,
+// expanded to 367 instances, parses; an all-day event with DTEND equal to
+// DTSTART blocks its day.
+func TestHorizonCaps(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i < 367; i++ {
+		d := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC).AddDate(0, 0, i).Format("20060102T150405Z")
+		b.WriteString(ev("DTSTART:"+d, "DURATION:PT1H", "SUMMARY:Daily stand-up with a longer title", "DESCRIPTION:"+strings.Repeat("agenda ", 100),
+			"BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT10M\r\nDESCRIPTION:Reminder\r\nEND:VALARM",
+			"BEGIN:VALARM\r\nACTION:DISPLAY\r\nTRIGGER:-PT1M\r\nDESCRIPTION:Reminder\r\nEND:VALARM"))
+	}
+	es, err := ParseCalendar(cal(b.String()))
+	if err != nil || len(es) != 367 {
+		t.Fatalf("daily event over a year (%d KB): %d events, %v", b.Len()>>10, len(es), err)
+	}
+	for _, c := range []string{"DTEND;VALUE=DATE:20261224", "DTEND;VALUE=DATE:20261223"} {
+		es, err := ParseCalendar(cal(ev("DTSTART;VALUE=DATE:20261224", c)))
+		if err != nil || len(es) != 1 || es[0].EndDate.Sub(es[0].StartDate) != 24*time.Hour {
+			t.Errorf("%s: %+v %v", c, es, err)
 		}
 	}
 }

@@ -64,7 +64,9 @@ func Text(s string, max int) error {
 
 // Address checks one bare email address (design 3.12): at most 254 bytes,
 // what net/mail parses is exactly the input with no display name, none of
-// the characters quote, space, ; : \ < >, and an ASCII domain. A non-ASCII
+// the characters quote, space, ; : \ < >, and an ASCII domain that is a
+// host name (Hostname, any case: no address literal, no "localhost", no
+// numbers only). A non-ASCII
 // (IDN) domain is refused: it is the same mailbox as its xn-- form, and two
 // spellings would give two keys for the never-mail list and the limits.
 func Address(s string) error {
@@ -83,18 +85,35 @@ func Address(s string) error {
 	if err != nil || a.Name != "" || a.Address != s {
 		return errors.New("not a bare address")
 	}
-	for _, r := range s[strings.LastIndexByte(s, '@')+1:] {
+	domain := s[strings.LastIndexByte(s, '@')+1:]
+	for _, r := range domain {
 		if r > 0x7f {
 			return errors.New("non-ASCII domain: use its ASCII (xn--) form")
 		}
 	}
+	if err := Hostname(strings.ToLower(domain)); err != nil {
+		return fmt.Errorf("domain: %v", err)
+	}
 	return nil
+}
+
+// PrintableASCII reports whether s holds only printable ASCII (0x21-0x7e):
+// no space, no control character, nothing beyond ASCII. The rule for URLs
+// written into events and mails (the video URL and its template).
+func PrintableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 var hostLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
 
 // Hostname checks a DNS host name in lower case: labels of letters, digits
-// and inner hyphens, at least two labels, at most 253 bytes.
+// and inner hyphens, at least two labels, the last not all digits, at
+// most 253 bytes.
 func Hostname(s string) error {
 	if len(s) > 253 {
 		return errors.New("longer than 253 bytes")
@@ -107,6 +126,9 @@ func Hostname(s string) error {
 		if !hostLabel.MatchString(l) {
 			return errors.New("not a lower-case host name")
 		}
+	}
+	if strings.Trim(labels[len(labels)-1], "0123456789") == "" {
+		return errors.New("last label is all digits (an IP address?)")
 	}
 	return nil
 }

@@ -77,10 +77,22 @@ const icsTime = "20060102T150405Z"
 // addresses and the ID are checked again here, so a caller's mistake cannot
 // inject a line.
 func (e *Event) check() error {
-	for _, s := range []string{e.OrganizerName, e.AttendeeName, e.Summary, e.Description, e.Note, e.Mark, e.VideoURL} {
+	// Only what the field rules allow (fields.Allowed): no control
+	// characters, no Unicode line or paragraph separators (U+2028, U+2029,
+	// U+0085), which a reader may take as line breaks. The description may
+	// hold "\n" (escaped by the writer).
+	for i, s := range []string{e.Description, e.OrganizerName, e.AttendeeName, e.Summary, e.Note, e.Mark} {
 		if !utf8.ValidString(s) {
 			return errors.New("ics: text is not valid UTF-8")
 		}
+		for _, r := range s {
+			if !fields.Allowed(r) && (i != 0 || r != '\n') {
+				return fmt.Errorf("ics: character %U not allowed", r)
+			}
+		}
+	}
+	if !fields.PrintableASCII(e.VideoURL) {
+		return errors.New("ics: bad video URL")
 	}
 	if !keys.ValidRequestID(e.UID) {
 		return errors.New("ics: UID is not a request ID")

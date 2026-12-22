@@ -4,6 +4,7 @@ package config
 
 import (
 	"bytes"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -233,6 +234,22 @@ func TestTenantSettings(t *testing.T) {
 	}
 }
 
+// The video URL template follows the event writer's URL rule (#76): only
+// printable ASCII, or every booking of the tenant would fail at the event
+// write and stay in booking.
+func TestVideoTemplateASCII(t *testing.T) {
+	m, _ := ParseMain([]byte(baseMain))
+	for _, path := range []string{"r\u00e4um/", "a%20b/x y/", `a\u2028/`, `a\u0085/`, `a\t/`, `a\u007f/`, `a\u0000/`} { // TOML escapes reach the check
+		tn := edit(baseTenant, `=>video_url_template = "https://meet.example.org/`+path+`{room}"`)
+		if err := checkTenant(t, m, tn, 1); err == nil || !strings.Contains(err.Error(), "video_url_template: only printable ASCII") {
+			t.Errorf("%q: %v", path, err)
+		}
+	}
+	if err := checkTenant(t, m, edit(baseTenant, `=>video_url_template = "https://meet.example.org/r%C3%A4um/{room}"`), 1); err != nil {
+		t.Errorf("percent-encoded path: %v", err)
+	}
+}
+
 const allDays = `tue = ["00:00-24:00"]
 wed = ["00:00-24:00"]
 thu = ["00:00-24:00"]
@@ -278,7 +295,8 @@ func TestTenMinuteSlotsAllYear(t *testing.T) {
 }
 
 // The slot-size limit, just below and just above: 48 slots a day (10-minute
-// slots, 8 hours) over horizon+1 days; at most 10,240 slots fit.
+// slots, 8 hours), so at most 24 runs a day, over horizon+1 days; at most
+// 5,120 runs fit.
 func TestSlotSizeLimit(t *testing.T) {
 	m, _ := ParseMain([]byte(baseMain))
 	week := strings.ReplaceAll(allDays, "00:00-24:00", "09:00-17:00")
@@ -286,11 +304,51 @@ func TestSlotSizeLimit(t *testing.T) {
 		return edit(baseTenant, `mon = ["09:00-12:00", "13:00-17:00"]=>mon = ["09:00-17:00"]`+"\n"+week,
 			"=>slot_length = \"10m\"\nhorizon = \""+h+"\"")
 	}
-	if err := checkTenant(t, m, tenant("212d"), 1); err != nil { // 48 × 213 = 10,224
+	if err := checkTenant(t, m, tenant("212d"), 1); err != nil { // 24 × 213 = 5,112, + 8 for DST
 		t.Errorf("just below the limit: %v", err)
 	}
-	if err := checkTenant(t, m, tenant("213d"), 1); err == nil || !strings.Contains(err.Error(), "public data") { // 48 × 214 = 10,272
+	if err := checkTenant(t, m, tenant("213d"), 1); err == nil || !strings.Contains(err.Error(), "public data") { // 24 × 214 = 5,136
 		t.Errorf("just above the limit: want a refusal for the slot size, got %v", err)
+	}
+}
+
+// The two DST hours count: 30 slots a day (15 runs) over 341 days is 5,115
+// runs, which fits only without them (+8).
+func TestSlotSizeDST(t *testing.T) {
+	m, _ := ParseMain([]byte(baseMain))
+	week := strings.ReplaceAll(allDays, "00:00-24:00", "09:00-14:00")
+	tenant := func(h string) string {
+		return edit(baseTenant, `mon = ["09:00-12:00", "13:00-17:00"]=>mon = ["09:00-14:00"]`+"\n"+week,
+			"=>slot_length = \"10m\"\nhorizon = \""+h+"\"")
+	}
+	if err := checkTenant(t, m, tenant("340d"), 1); err == nil || !strings.Contains(err.Error(), "runs of slots") {
+		t.Errorf("with the DST hours: want a refusal, got %v", err)
+	}
+	if err := checkTenant(t, m, tenant("339d"), 1); err != nil { // 15 × 340 + 8 = 5,108
+		t.Errorf("339 days: %v", err)
+	}
+}
+
+// Windows of one slot each give one run per slot, not one per two (#76):
+// 48 such windows a day for 120 days is about 5,800 runs, over the limit,
+// though the slots alone (5,808) would pass the old two-slots-a-run bound.
+func TestOneSlotWindows(t *testing.T) {
+	m, _ := ParseMain([]byte(baseMain))
+	var ws []string
+	for h := 0; h < 24; h++ {
+		ws = append(ws, fmt.Sprintf(`"%02d:00-%02d:15"`, h, h), fmt.Sprintf(`"%02d:30-%02d:45"`, h, h))
+	}
+	list := "[" + strings.Join(ws, ", ") + "]"
+	week := strings.ReplaceAll(allDays, `["00:00-24:00"]`, list)
+	tenant := func(h string) string {
+		return edit(baseTenant, `mon = ["09:00-12:00", "13:00-17:00"]=>mon = `+list+"\n"+week,
+			"=>slot_length = \"10m\"\nhorizon = \""+h+"\"")
+	}
+	if err := checkTenant(t, m, tenant("120d"), 1); err == nil || !strings.Contains(err.Error(), "runs of slots") {
+		t.Errorf("one-slot windows: want a refusal for the slot size, got %v", err)
+	}
+	if err := checkTenant(t, m, tenant("100d"), 1); err != nil { // 48 × 101 = 4,848
+		t.Errorf("one-slot windows, 100 days: %v", err)
 	}
 }
 
