@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -482,5 +483,43 @@ func TestWrongSolutionsKeepNoSlot(t *testing.T) {
 func TestHardBeforeCacheFull(t *testing.T) {
 	if easy := hardRate * int(challengeTTL/time.Minute); easy > replayPerTen/2 {
 		t.Errorf("%d easy challenges per %v, cache %d", easy, challengeTTL, replayPerTen)
+	}
+}
+
+// Issue #73: a link request that is not held (full backlog → 503) is not
+// recorded as seen: the retry after core pulled gets 202 and is queued.
+func TestRetryAfterFullBacklog(t *testing.T) {
+	e := newEnv(t)
+	e.push(nil, time.Minute)
+	nm, _ := keys.NewNoMail(make([]byte, 32))
+	for i := 0; i < syncapi.BacklogPerTenant; i++ {
+		if err := e.api.store.Add(&syncapi.Entry{Type: syncapi.TypeNoMail, Tenant: anna, Nonce: strings.Repeat("A", 21) + string(rune('A'+i)), Token: nm.Token(fmt.Sprintf("g%d@example.org", i))}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	confirm := func() int {
+		b, _ := json.Marshal(map[string]string{"token": token(t), "altcha": e.solve(anna, "confirm")})
+		code, _ := e.do("POST", "/api/"+anna+"/confirm", ct, b)
+		return code
+	}
+	if code := confirm(); code != 503 {
+		t.Fatalf("full backlog: %d, want 503", code)
+	}
+	if got := e.pull(); len(got) != syncapi.BacklogPerTenant {
+		t.Fatalf("pulled %d", len(got))
+	}
+	if code := confirm(); code != 202 {
+		t.Fatalf("retry: %d", code)
+	}
+	got := e.pull()
+	if len(got) != 1 {
+		t.Fatalf("retry not queued: %d entries", len(got))
+	}
+	if en, err := syncapi.ParseEntry(got[0].Bytes); err != nil || en.Type != syncapi.TypeConfirm || en.Token != token(t) {
+		t.Errorf("queued %+v %v", en, err)
+	}
+	// Once held, a repeat is dropped as before.
+	if code := confirm(); code != 202 || len(e.pull()) != 0 {
+		t.Errorf("repeat after it was held: %d", code)
 	}
 }

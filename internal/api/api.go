@@ -287,7 +287,8 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request, name, route string
 		reply(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 		return
 	}
-	switch s.repeated(name, route+" "+l.Token+" "+l.Slot) {
+	key := route + " " + l.Token + " " + l.Slot
+	switch s.repeated(name, key) {
 	case repeatSeen:
 		reply(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 		return
@@ -295,7 +296,12 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request, name, route string
 		fail(w, http.StatusServiceUnavailable, "busy")
 		return
 	}
-	s.enqueue(w, e)
+	// The key counts as seen only once the entry is held (design 3.9): if it
+	// is not, a retry must get through. Two equal requests at the same time
+	// may both be held; core drops the second.
+	if s.enqueue(w, e) {
+		s.remember(name, key)
+	}
 }
 
 // proof checks the proof of work and answers on failure.
@@ -318,8 +324,19 @@ const (
 	repeatFull
 )
 
-// repeated looks key up in the tenant's repeat filter and records it. A
-// full filter is repeatFull (the page answers 503): it never turns new
+// remember records key in the tenant's repeat filter; call it only once
+// the request is held (design 3.9), so a request that was not held is
+// never taken for a repeat.
+func (s *Server) remember(tenant, key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m := s.repeats[tenant]; m != nil {
+		m[key] = s.now()
+	}
+}
+
+// repeated looks key up in the tenant's repeat filter (it does not record
+// it: remember does, after the request is held). A full filter is repeatFull (the page answers 503): it never turns new
 // requests into silent drops, and one page cannot fill another's.
 func (s *Server) repeated(tenant, key string) int {
 	s.mu.Lock()
@@ -343,17 +360,19 @@ func (s *Server) repeated(tenant, key string) int {
 			return repeatFull
 		}
 	}
-	m[key] = now
 	return repeatNew
 }
 
-func (s *Server) enqueue(w http.ResponseWriter, e *syncapi.Entry) {
+// enqueue holds the entry and answers; it reports whether it was held.
+func (s *Server) enqueue(w http.ResponseWriter, e *syncapi.Entry) bool {
 	switch err := s.store.Add(e); {
 	case err == nil:
 		reply(w, http.StatusAccepted, map[string]string{"status": "accepted"})
+		return true
 	case errors.Is(err, syncapi.ErrBacklogFull), errors.Is(err, syncapi.ErrUnknownTenant):
 		fail(w, http.StatusServiceUnavailable, "busy")
 	default:
 		fail(w, http.StatusBadRequest, "bad_request")
 	}
+	return false
 }
