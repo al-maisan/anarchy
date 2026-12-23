@@ -14,9 +14,13 @@ freely. Source files here carry `SPDX-License-Identifier: MIT`.
 | `nft/anarchy.nft` | load at boot (e.g. from `/etc/nftables.conf`) | own table `inet anarchy`: sync port only for core's UID, core's outbound traffic |
 | `scripts/anarchy-check-rules` | `/usr/local/lib/anarchy/` | `ExecStartPre=` check: table loaded, sync-port rule, unprivileged port start above the port |
 | `systemd/anarchy-api.socket`, `anarchy-sync.socket`, `anarchy-api.service` | `/etc/systemd/system/` | anarchy-api with its two handed-over sockets, no network of its own |
-| `systemd/anarchy-core.service`, `anarchy-core.timer` | `/etc/systemd/system/` | anarchy-core, a oneshot 30 s after the previous run (the `core` subcommand comes with issue #12) |
+| `systemd/anarchy-core.service`, `anarchy-core.timer` | `/etc/systemd/system/` | anarchy-core, a oneshot 30 s after the previous run |
 | `systemd/var-lib-anarchy.mount` | `/etc/systemd/system/` | core's state on its own small filesystem (create the image as its comment says) |
 | `caddy/Caddyfile` | your Caddy config | TLS, the web app from `/usr/share/anarchy/web` (`make web` builds it into `bin/web/`; only its routes, 404 for the rest), `/api/*` to the unix socket with a header allowlist |
+
+The Caddyfile needs Caddy 2.6.4 or newer (`request_buffers` and
+`response_buffers` first appear there); Debian 13's `caddy` package (2.6.2)
+is too old and refuses the file. CI tests the example with Caddy 2.11.9.
 
 Before you load the rules, set the defines at the top of `anarchy.nft`
 (Radicale address, SMTP port, your DNS resolvers) and check them with
@@ -26,9 +30,14 @@ keys as `master/<epoch>` and the Radicale service passwords as
 `radicale/svc_<user>`.
 
 `make examples` checks these files: the units parse with no unknown key and
-score at most 1.5 in `systemd-analyze security`, the table loads, the rules
-check fails closed, and the Caddyfile is valid, passes no backend header on
-`/api/*` and serves the web app only on its routes.
+score at most 1.5 in `systemd-analyze security`; the settings the design
+names are there and agree across the files (core's time limits and address
+families, the `ExecStartPre=` checks, the sync port, the UIDs, the sysctl);
+the table loads and the rules check fails closed; another local user cannot
+connect to the sync port; core's network paths work without `AF_UNIX`; and
+the Caddyfile is valid, passes no backend header on `/api/*` (except
+`Retry-After` and `Allow` on their statuses), buffers requests and answers,
+and serves the web app only on its routes.
 
 ## Radicale
 
