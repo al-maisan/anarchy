@@ -120,6 +120,8 @@ func loadCore(state, credDir string) (*coreapp.App, error) {
 		BaseURL:  strings.TrimSuffix(m.PublicBaseURL, "/"),
 		IDDomain: m.SMTP.MessageIDDomain,
 		Refresh:  m.Core.SlotRefresh.D(),
+		Quota:    m.Core.StateQuota,
+		Retain:   booking.Retention{Requests: m.Retention.Requests.D(), Unconfirmed: m.Retention.Unconfirmed.D()},
 		Sync:     sc,
 		Relay: &mail.Relay{Host: m.SMTP.Host, Port: m.SMTP.Port, Implicit: m.SMTP.TLS == "implicit",
 			User: cr.SMTPUser, Password: cr.SMTPPassword, HeloName: m.SMTP.MessageIDDomain},

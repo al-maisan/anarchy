@@ -344,21 +344,41 @@ func (in *Intake) appendUnusable(add []string) error {
 	if len(add) == 0 {
 		return nil
 	}
+	return in.rewriteUnusable(add, false)
+}
+
+// PruneUnusable drops the lines older than 30 days from the unusable log
+// (design 3.5 step 7), also on a quiet system where nothing new is added.
+// It writes only when a line goes.
+func (in *Intake) PruneUnusable() error { return in.rewriteUnusable(nil, true) }
+
+func (in *Intake) rewriteUnusable(add []string, onlyIfDropped bool) error {
 	path := filepath.Join(in.stateDir, "unusable.log")
 	b, err := readCapped(path, maxUnusableLog)
+	if errors.Is(err, os.ErrNotExist) && onlyIfDropped {
+		return nil
+	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	cut := in.now().Add(-unusableFor)
 	var keep []string
-	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	for _, l := range lines {
 		if t, err := time.Parse(time.RFC3339, strings.SplitN(l, " ", 2)[0]); err == nil && t.After(cut) {
 			keep = append(keep, l)
 		}
+	}
+	if onlyIfDropped && (len(keep) == len(lines) || len(b) == 0) {
+		return nil
 	}
 	keep = append(keep, add...)
 	if len(keep) > maxUnusable {
 		keep = keep[len(keep)-maxUnusable:]
 	}
-	return writeAtomic(in.stateDir, "unusable.log", []byte(strings.Join(keep, "\n")+"\n"))
+	out := []byte{}
+	if len(keep) > 0 {
+		out = []byte(strings.Join(keep, "\n") + "\n")
+	}
+	return writeAtomic(in.stateDir, "unusable.log", out)
 }

@@ -16,7 +16,7 @@ freely. Source files here carry `SPDX-License-Identifier: MIT`.
 | `systemd/anarchy-api.socket`, `anarchy-sync.socket`, `anarchy-api.service` | `/etc/systemd/system/` | anarchy-api with its two handed-over sockets, no network of its own |
 | `systemd/anarchy-core.service`, `anarchy-core.timer` | `/etc/systemd/system/` | anarchy-core, a oneshot 30 s after the previous run |
 | `systemd/anarchy-core.service.d/shared.conf`, `anarchy-cli.service.d/shared.conf` (a symlink to it) | `/etc/systemd/system/` (copy with `cp -a`, so the symlink stays) | what core and the CLI share: user, state, lock, credentials, sandbox, limits, rules check |
-| `scripts/anarchyctl` | `/usr/local/sbin/` | root runs the CLI through it (`anarchyctl check`): the subcommand runs as anarchy-core in the transient unit `anarchy-cli.service` |
+| `scripts/anarchyctl` | `/usr/local/sbin/` | root runs the CLI through it (`anarchyctl check`, `resume`, `migrate`): the subcommand runs as anarchy-core in the transient unit `anarchy-cli.service` |
 | `systemd/var-lib-anarchy.mount` | `/etc/systemd/system/` | core's state on its own small filesystem (create the image as its comment says) |
 | `caddy/Caddyfile` | your Caddy config | TLS, the web app from `/usr/share/anarchy/web` (`make web` builds it into `bin/web/`; only its routes, 404 for the rest), `/api/*` to the unix socket with a header allowlist |
 

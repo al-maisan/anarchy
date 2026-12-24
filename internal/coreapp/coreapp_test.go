@@ -68,6 +68,17 @@ func (f *fakeCal) Get(_ context.Context, _, name string) (*caldav.Object, error)
 	return nil, caldav.ErrNotFound
 }
 
+func (f *fakeCal) Delete(_ context.Context, _, name, ifMatch string) error {
+	if ifMatch == "" {
+		return errors.New("delete without If-Match")
+	}
+	if _, ok := f.objs[name]; !ok {
+		return caldav.ErrNotFound
+	}
+	delete(f.objs, name)
+	return nil
+}
+
 func (f *fakeCal) Put(_ context.Context, _, name, data, ifMatch string) (string, error) {
 	if _, ok := f.objs[name]; ok && ifMatch == "" {
 		return "", caldav.ErrPrecondition
@@ -163,6 +174,7 @@ func newRig(t *testing.T) *rig {
 		ConfirmLifetime: 30 * time.Minute, Masters: keys.Masters{1: make([]byte, 32)}, Epoch: 1}}
 	broken := &Tenant{Name: "bob-a1b2c3", Err: errors.New("bad file")}
 	g.app = &App{StateDir: dir, BaseURL: "https://book.example.org", IDDomain: "mail.example.org", Refresh: 5 * time.Minute,
+		Quota: 150, Retain: booking.Retention{Requests: 30 * 24 * time.Hour, Unconfirmed: 2 * 24 * time.Hour},
 		Tenants: []*Tenant{ten, broken}, Sync: sc, Relay: g.relay, DNS: dns{}, NoMail: nm,
 		Now: func() time.Time { return g.now }, NewID: keys.NewRequestID, Log: io.Discard}
 	return g

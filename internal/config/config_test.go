@@ -234,6 +234,32 @@ func TestTenantSettings(t *testing.T) {
 	}
 }
 
+// A booking's event cannot outlive its request state (design 3.5 step 7):
+// keep_events above retention.requests is refused, naming both, in the
+// tenant file and in the operator defaults; 0 (keep) is always allowed.
+func TestKeepEventsRetention(t *testing.T) {
+	m, err := ParseMain([]byte(baseMain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ok := range []string{`=>keep_events = "30d"`, `=>keep_events = "0d"`} {
+		if err := checkTenant(t, m, edit(baseTenant, ok), 1); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	const rule = "keep_events (31d) must not exceed retention.requests (30d)"
+	if err := checkTenant(t, m, edit(baseTenant, `=>keep_events = "31d"`), 1); err == nil || !strings.Contains(err.Error(), rule) {
+		t.Errorf("tenant: %v", err)
+	}
+	_, err = ParseMain([]byte(edit(baseMain, `=>[retention]`+"\n"+`requests = "36h"`)))
+	if err == nil || !strings.Contains(err.Error(), "keep_events (30d) must not exceed retention.requests (1.5d)") {
+		t.Errorf("defaults: %v", err)
+	}
+	if _, err := ParseMain([]byte(edit(baseMain, `=>[retention]`+"\n"+`requests = "36h"`+"\n"+`[defaults]`+"\n"+`keep_events = "1d"`))); err != nil {
+		t.Errorf("defaults within: %v", err)
+	}
+}
+
 // The video URL template follows the event writer's URL rule (#76): only
 // printable ASCII, or every booking of the tenant would fail at the event
 // write and stay in booking.

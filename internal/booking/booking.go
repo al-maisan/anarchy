@@ -71,9 +71,10 @@ type Data struct {
 	Sequence        uint64              `json:"sequence"`
 	Generation      uint64              `json:"generation"`
 	RescheduleCount uint64              `json:"reschedule_count"`
-	Mails           map[string]string   `json:"mails,omitempty"`     // kind → "due", "sent" or "ended" (never sent)
-	Attempts        map[string]*Attempt `json:"attempts,omitempty"`  // kind → its attempt record (send.go)
-	DNSTries        int                 `json:"dns_tries,omitempty"` // domain checks that timed out
+	Mails           map[string]string   `json:"mails,omitempty"`      // kind → "due", "sent" or "ended" (never sent)
+	Attempts        map[string]*Attempt `json:"attempts,omitempty"`   // kind → its attempt record (send.go)
+	DNSTries        int                 `json:"dns_tries,omitempty"`  // domain checks that timed out
+	EventDone       bool                `json:"event_done,omitempty"` // retention: the booking event was deleted, was gone, or is not core's (retain.go)
 }
 
 // Calendar is what the machine needs of the CalDAV client.
@@ -81,6 +82,7 @@ type Calendar interface {
 	Query(ctx context.Context, collection string, from, to time.Time) ([]caldav.Event, error)
 	Get(ctx context.Context, collection, name string) (*caldav.Object, error)
 	Put(ctx context.Context, collection, name, data, ifMatch string) (string, error)
+	Delete(ctx context.Context, collection, name, ifMatch string) error
 }
 
 // Tenant is one tenant's settings as the machine needs them.

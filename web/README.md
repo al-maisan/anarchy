@@ -23,7 +23,9 @@ commit in `_/build.json` (the footer's "Source" link).
 - `_/app.js` reads `GET /api/<name>/config` and `…/slots`. The public
   config it uses: `title`, `display_name`, `time_zone` (IANA name; UTC if
   unknown), `privacy_host` (who hosts the page; a default text if empty),
-  `keep_days` (how long bookings are kept after the meeting; 0 = not said).
+  `keep_days` (how long bookings are kept after the meeting: the days until
+  the request state and the booking event are deleted; 0 = not said, also
+  when the tenant keeps its events).
 - Link pages take the token from the URL fragment (`#t=<token>&s=<slot>`);
   loading a page sends no request with the token, only the button does.
 - The ALTCHA widget is made by the app after `$altcha.defaults` turns its

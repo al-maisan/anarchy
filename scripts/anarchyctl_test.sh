@@ -43,6 +43,8 @@ refused 2 "unknown subcommand" 0 version
 refused 2 "unknown subcommand" 0 --help
 refused 2 "unknown subcommand" 0 " check"
 refused 2 "unknown subcommand" 0 "check;id"
+refused 2 "unknown subcommand" 0 "resume;id"
+refused 2 "unknown subcommand" 0 migrates
 
 # A known subcommand starts the unit with its fixed options and the
 # arguments unchanged (no shell), and its exit code comes back.
@@ -69,6 +71,19 @@ if [ "$code" != 7 ] || [ "$(cat "$log")" != "$want" ] || [ -e x ] || [ -e "$tmp/
 	cat "$log" >&2
 	fails=$((fails + 1))
 fi
+
+# The other allowed subcommands reach the unit the same way.
+for sub in resume migrate; do
+	: >"$log"
+	code=0
+	PATH="$tmp/bin:$PATH" STUB_UID=0 STUB_LOG=$log "$ctl" "$sub" --x || code=$?
+	if [ "$code" != 7 ] || [ "$(tail -n 3 "$log")" != "/usr/local/bin/anarchy
+$sub
+--x" ]; then
+		echo "anarchyctl_test: FAIL $sub: exit $code" >&2
+		fails=$((fails + 1))
+	fi
+done
 
 [ "$fails" -eq 0 ] || exit 1
 echo "anarchyctl_test: ok"

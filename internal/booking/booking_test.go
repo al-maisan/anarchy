@@ -31,6 +31,27 @@ type fakeCal struct {
 	putBefore bool // PUT fails before it stores (crash before the write)
 	putAfter  bool // PUT stores, then the answer is lost (crash after the write)
 	puts      int
+	delDown   bool // DELETE fails
+	del412    bool // DELETE answers 412 (the object changed since the GET)
+	dels      []string
+}
+
+func (f *fakeCal) Delete(_ context.Context, c, name, ifMatch string) error {
+	if f.down || f.delDown {
+		return errors.New("down")
+	}
+	if ifMatch == "" {
+		return errors.New("delete without If-Match")
+	}
+	if f.del412 {
+		return caldav.ErrPrecondition
+	}
+	if _, ok := f.objs[name]; !ok {
+		return caldav.ErrNotFound
+	}
+	delete(f.objs, name)
+	f.dels = append(f.dels, c+"/"+name)
+	return nil
 }
 
 func (f *fakeCal) Query(_ context.Context, c string, from, to time.Time) ([]caldav.Event, error) {

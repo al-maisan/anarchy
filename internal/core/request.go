@@ -119,3 +119,24 @@ func (s *Store) IDs() ([]string, error) {
 	sort.Strings(ids)
 	return ids, nil
 }
+
+// Delete removes one request's state file (retention, design 3.5 step 7).
+// Only a regular file with a request ID name is removed; a symlink or
+// anything else is refused, never followed.
+func (s *Store) Delete(id string) error {
+	if !keys.ValidRequestID(id) {
+		return errors.New("delete: not a request ID")
+	}
+	p := filepath.Join(s.dir, id+".json")
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("delete %s: not a regular file", id)
+	}
+	if err := os.Remove(p); err != nil {
+		return err
+	}
+	return syncDir(s.dir)
+}

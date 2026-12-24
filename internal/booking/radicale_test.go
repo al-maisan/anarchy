@@ -5,9 +5,11 @@ package booking
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -21,29 +23,42 @@ import (
 // collection with the tests of internal/caldav.
 const radTenant = "carl-m2n4b6"
 
+var (
+	radOnce sync.Once
+	radErr  error
+)
+
 // radicaleCal makes the tenant's calendar (as the tenant) and its bookings
-// collection (as the service user, rule 2) and returns the service user's
-// client.
+// collection (as the service user, rule 2), once per test binary, and
+// returns the service user's client.
 func radicaleCal(t *testing.T) *caldav.Client {
 	t.Helper()
 	base, pw := os.Getenv("ANARCHY_RADICALE_URL"), os.Getenv("ANARCHY_RADICALE_PASSWORD")
 	if base == "" || pw == "" {
 		t.Skip("no Radicale (run make radicale)")
 	}
-	for _, s := range []struct{ user, coll string }{{radTenant, "calendar"}, {"svc_" + radTenant, "bookings"}} {
-		req, err := http.NewRequest("MKCALENDAR", base+"/"+radTenant+"/"+s.coll+"/", nil)
-		if err != nil {
-			t.Fatal(err)
+	radOnce.Do(func() {
+		for _, s := range []struct{ user, coll string }{{radTenant, "calendar"}, {"svc_" + radTenant, "bookings"}} {
+			req, err := http.NewRequest("MKCALENDAR", base+"/"+radTenant+"/"+s.coll+"/", nil)
+			if err != nil {
+				radErr = err
+				return
+			}
+			req.SetBasicAuth(s.user, pw)
+			resp, err := http.DefaultTransport.RoundTrip(req)
+			if err != nil {
+				radErr = err
+				return
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusCreated {
+				radErr = fmt.Errorf("MKCALENDAR %s as %s: %d", s.coll, s.user, resp.StatusCode)
+				return
+			}
 		}
-		req.SetBasicAuth(s.user, pw)
-		resp, err := http.DefaultTransport.RoundTrip(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusCreated {
-			t.Fatalf("MKCALENDAR %s as %s: %d", s.coll, s.user, resp.StatusCode)
-		}
+	})
+	if radErr != nil {
+		t.Fatal(radErr)
 	}
 	c, err := caldav.NewClient(base, "svc_"+radTenant, pw)
 	if err != nil {
@@ -95,6 +110,63 @@ func TestRadicaleTwoConfirmsOneEvent(t *testing.T) {
 		}
 		if _, err := c.Get(context.Background(), g.m.T.Bookings, rb.ID+".ics"); !errors.Is(err, caldav.ErrNotFound) {
 			t.Errorf("sameTurn=%v: GET loser: %v, want not found", tc.sameTurn, err)
+		}
+	}
+}
+
+// The clean-up against a real Radicale (#21): past keep_events core's own
+// event is deleted with If-Match and the state is marked; an event whose
+// mark was changed on the server is kept, with an alert.
+func TestRadicaleRetain(t *testing.T) {
+	c := radicaleCal(t)
+	rt := Retention{Requests: 30 * day, Unconfirmed: 2 * day, Events: 7 * day}
+	for _, tc := range []struct {
+		slot   string
+		end    time.Time
+		change bool
+	}{
+		{"2027-01-05T15:00Z/30", time.Date(2027, 1, 5, 15, 30, 0, 0, time.UTC), false},
+		{"2027-01-05T16:00Z/30", time.Date(2027, 1, 5, 16, 30, 0, 0, time.UTC), true},
+	} {
+		g := newRig(t)
+		g.m.Cal = c
+		g.m.T.Busy, g.m.T.Bookings = radTenant+"/calendar", radTenant+"/bookings"
+		g.turn(t, g.confirmEntry(t, g.request(t, "a@example.net", tc.slot)))
+		r := g.byEmail(t, "a@example.net")
+		wantState(t, r, Booked, MailBooked, MailNotice)
+		name := r.ID + ".ics"
+		ctx := context.Background()
+		if tc.change {
+			o, err := c.Get(ctx, g.m.T.Bookings, name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			i := strings.Index(o.Data, "X-ANARCHY-MARK:") + len("X-ANARCHY-MARK:2.")
+			ch := "A"
+			if o.Data[i] == 'A' {
+				ch = "B"
+			}
+			if _, err := c.Put(ctx, g.m.T.Bookings, name, o.Data[:i]+ch+o.Data[i+1:], o.ETag); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if rep, err := Retain(ctx, &g.m.T, g.m.Store, c, tc.end.Add(7*day-time.Millisecond), rt); err != nil || rep.Events != 0 || len(rep.Alerts) != 0 {
+			t.Fatalf("change=%v: before the time: %+v %v", tc.change, rep, err)
+		}
+		rep, err := Retain(ctx, &g.m.T, g.m.Store, c, tc.end.Add(7*day), rt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, gerr := c.Get(ctx, g.m.T.Bookings, name)
+		if tc.change {
+			if gerr != nil || rep.Events != 0 || strings.Join(rep.Alerts, ",") != "retain_event_kept" {
+				t.Errorf("changed mark: event deleted or no alert: %+v %v", rep, gerr)
+			}
+		} else if !errors.Is(gerr, caldav.ErrNotFound) || rep.Events != 1 || len(rep.Alerts) != 0 {
+			t.Errorf("own event: not deleted: %+v %v", rep, gerr)
+		}
+		if st := g.byEmail(t, "a@example.net"); st.State != Booked || !st.d.EventDone || rep.States != 0 {
+			t.Errorf("change=%v: state %s, event_done %v, deleted %d", tc.change, st.State, st.d.EventDone, rep.States)
 		}
 	}
 }

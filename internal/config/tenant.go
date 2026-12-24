@@ -207,6 +207,11 @@ func (s *Settings) checkRanges(m *Main) error {
 	if k := s.KeepEvents.D(); k != 0 && (k < day || k > 365*day || k%day != 0) {
 		return errors.New("keep_events: want 0 (keep) or 1d..365d")
 	}
+	if k, r := s.KeepEvents.D(), m.Retention.Requests.D(); k > r {
+		// Core finds and checks a booking's event only through its request
+		// state, so the event cannot outlive it (design 3.5 step 7).
+		return fmt.Errorf("keep_events (%gd) must not exceed retention.requests (%gd): set keep_events = \"0d\" to keep the events", k.Hours()/24, r.Hours()/24)
+	}
 	if s.Language != "en" {
 		return errors.New(`language: only "en" is shipped`)
 	}

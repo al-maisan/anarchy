@@ -33,9 +33,16 @@ import (
 // mail in flight is not cut by it.
 const sendShare = 5 * time.Second
 
-// PauseConfig is the pause reason of a tenant whose settings or service
-// password do not fit (design 3.18): its page is off, its entries wait.
-const PauseConfig = "config"
+// Pause reasons set here (design 3.18). config: the settings or the
+// service password do not fit, the page is off and its entries wait.
+// clock: core saw a clock step (design 3.13), every page is off until
+// `anarchy resume --accept-clock`. quota: the tenant's request files reached
+// the state quota (design 3.16), new requests stop, the rest goes on.
+const (
+	PauseConfig = "config"
+	PauseClock  = "clock"
+	PauseQuota  = "quota"
+)
 
 // Sync is the sync API as a run needs it (syncapi.Client has it).
 type Sync interface {
@@ -58,8 +65,10 @@ type App struct {
 	StateDir string
 	BaseURL  string // public_base_url without a trailing slash
 	IDDomain string
-	Refresh  time.Duration // slot refresh (design 3.20)
-	Tenants  []*Tenant     // every tenant file, sorted by name
+	Refresh  time.Duration     // slot refresh (design 3.20)
+	Quota    int               // request files per tenant (core.state_quota)
+	Retain   booking.Retention // the operator's times; Events comes from each tenant's keep_events
+	Tenants  []*Tenant         // every tenant file, sorted by name
 	Sync     Sync
 	Relay    booking.Mailer
 	DNS      mail.Resolver
@@ -71,10 +80,25 @@ type App struct {
 	intake *core.Intake
 	order  []*Tenant
 	pushed map[string]bool // tenants whose data the api holds as of this run's push
+	clock  bool            // this run saw a clock step: it only tells the api
 }
 
 // Run does one run (the caller holds core's lock).
 func (a *App) Run(ctx context.Context) (core.Report, error) {
+	if a.Quota < 1 || a.Retain.Requests <= 0 || a.Retain.Unconfirmed <= 0 {
+		return core.Report{}, errors.New("state quota and retention times must be set")
+	}
+	ok, err := core.CheckClock(a.StateDir, a.Now())
+	if err != nil {
+		return core.Report{}, err
+	}
+	a.clock = !ok
+	if !ok {
+		// Nothing changes in such a run (design 3.13): no intake, no turns,
+		// no clean-up, no mail; the api is told that every page is paused.
+		fmt.Fprintf(a.Log, "anarchy core: alert clock_step: run `anarchy resume --accept-clock` after checking the clock\n")
+		return core.Report{PhasesOrder: []string{"push"}, PushErr: a.push(ctx)}, nil
+	}
 	known := map[string]*Tenant{}
 	for _, t := range a.Tenants {
 		known[t.Name] = t
@@ -84,6 +108,9 @@ func (a *App) Run(ctx context.Context) (core.Report, error) {
 		return core.Report{}, err
 	}
 	a.intake = in
+	if err := in.PruneUnusable(); err != nil {
+		fmt.Fprintf(a.Log, "anarchy core: unusable log not pruned\n")
+	}
 	if a.order, err = a.rotate(); err != nil {
 		return core.Report{}, err
 	}
@@ -148,6 +175,7 @@ type tenantState struct {
 	RefreshedMS int64           `json:"refreshed_ms"`
 	Slots       slotenc.Encoded `json:"slots"`
 	Pause       string          `json:"pause,omitempty"`
+	Quota       bool            `json:"quota,omitempty"` // the request files reached the state quota
 	Pushed      string          `json:"pushed,omitempty"`
 }
 
@@ -204,6 +232,9 @@ func (a *App) turn(ctx context.Context, t *Tenant, es []core.Pending) error {
 	if err != nil {
 		return err
 	}
+	if es, err = a.quota(t, store, es); err != nil {
+		return err
+	}
 	m := booking.Machine{T: t.Book, Store: store, Cal: t.Cal, Now: a.Now, NewID: a.NewID, Done: a.intake.Done}
 	rep, err := m.Turn(ctx, es)
 	for _, al := range rep.Alerts {
@@ -212,7 +243,15 @@ func (a *App) turn(ctx context.Context, t *Tenant, es []core.Pending) error {
 	if err != nil {
 		return err
 	}
+	full, err := a.full(store)
+	if err != nil {
+		return err
+	}
 	if !due && rep.Booked == 0 {
+		if full != st.Quota {
+			st.Quota = full
+			return a.saveState(t, st)
+		}
 		return nil
 	}
 	enc, pause, err := slots.Refresh(ctx, t.Cal, t.Book.Busy, t.Book.Bookings, t.Book.Params, a.Now())
@@ -222,7 +261,75 @@ func (a *App) turn(ctx context.Context, t *Tenant, es []core.Pending) error {
 	case err != nil:
 		return err // the page goes stale; tried again next run
 	}
-	st.RefreshedMS, st.Slots, st.Pause = a.Now().UnixMilli(), enc, pause
+	st.RefreshedMS, st.Slots, st.Pause, st.Quota = a.Now().UnixMilli(), enc, pause, full
+	if err := a.saveState(t, st); err != nil {
+		return err
+	}
+	if !due {
+		return nil
+	}
+	return a.retain(ctx, t, store, st)
+}
+
+// quota keeps a tenant's request files within the state quota (design
+// 3.16): book entries beyond the room left are dropped and counted (its
+// page is off for new bookings, so these are only the ones in flight);
+// every other entry goes on, so booked requests still change state. A
+// dropped entry does not wait: it would hold a place in incoming/ that the
+// tenant's confirms need.
+func (a *App) quota(t *Tenant, store *core.Store, es []core.Pending) ([]core.Pending, error) {
+	ids, err := store.IDs()
+	if err != nil {
+		return nil, err
+	}
+	room, dropped := a.Quota-len(ids), 0
+	var keep []core.Pending
+	for _, p := range es {
+		if p.Entry.Type == syncapi.TypeBook {
+			if room <= 0 {
+				if err := a.intake.Done(p.Hash); err != nil {
+					return nil, err
+				}
+				dropped++
+				continue
+			}
+			room--
+		}
+		keep = append(keep, p)
+	}
+	if dropped > 0 {
+		fmt.Fprintf(a.Log, "anarchy core: %s: %d book entries dropped: quota\n", a.label(t), dropped)
+	}
+	return keep, nil
+}
+
+// full reports whether the tenant's request files fill the quota.
+func (a *App) full(store *core.Store) (bool, error) {
+	ids, err := store.IDs()
+	return len(ids) >= a.Quota, err
+}
+
+// retain is the clean-up (design 3.5 step 7) at the slot refresh, after
+// the slot data is written; a clean-up that frees room clears the quota
+// pause at once.
+func (a *App) retain(ctx context.Context, t *Tenant, store *core.Store, st *tenantState) error {
+	ret := a.Retain
+	ret.Events = t.Settings.KeepEvents.D()
+	rep, err := booking.Retain(ctx, &t.Book, store, t.Cal, a.Now(), ret)
+	if rep.States+rep.Events > 0 {
+		fmt.Fprintf(a.Log, "anarchy core: %s: deleted %d request files, %d events\n", a.label(t), rep.States, rep.Events)
+	}
+	for _, al := range rep.Alerts {
+		fmt.Fprintf(a.Log, "anarchy core: %s: alert %s\n", a.label(t), al)
+	}
+	if err != nil {
+		return err
+	}
+	full, err := a.full(store)
+	if err != nil || full == st.Quota {
+		return err
+	}
+	st.Quota = full
 	return a.saveState(t, st)
 }
 
@@ -244,6 +351,9 @@ func (a *App) push(ctx context.Context) error {
 	states := map[*Tenant]*tenantState{}
 	for _, t := range a.Tenants {
 		ts := syncapi.TenantState{Name: t.Name, Paused: []string{}}
+		if a.clock {
+			ts.Paused = append(ts.Paused, PauseClock)
+		}
 		if t.Err != nil {
 			ts.Paused = append(ts.Paused, PauseConfig)
 		} else {
@@ -257,13 +367,16 @@ func (a *App) push(ctx context.Context) error {
 				if st.Pause != "" {
 					ts.Paused = append(ts.Paused, st.Pause)
 				}
+				if st.Quota {
+					ts.Paused = append(ts.Paused, PauseQuota)
+				}
 			}
 		}
 		sum.Tenants = append(sum.Tenants, ts)
 	}
 	a.pushed = map[string]bool{}
 	noData, err := a.Sync.PushSummary(ctx, sum)
-	if err != nil {
+	if err != nil || a.clock {
 		return err
 	}
 	missing := map[string]bool{}
@@ -309,7 +422,7 @@ func (a *App) tenantData(t *Tenant, st *tenantState) (*syncapi.Public, error) {
 	data, err := json.Marshal(struct {
 		Slots  slotenc.Encoded `json:"slots"`
 		Config publicConfig    `json:"config"`
-	}{st.Slots, publicConfig{Title: s.Title, DisplayName: s.DisplayName, TimeZone: s.TimeZone, PrivacyHost: s.PrivacyHost}})
+	}{st.Slots, publicConfig{Title: s.Title, DisplayName: s.DisplayName, TimeZone: s.TimeZone, PrivacyHost: s.PrivacyHost, KeepDays: a.keepDays(t)}})
 	if err != nil {
 		return nil, err
 	}
@@ -322,6 +435,18 @@ func (a *App) tenantData(t *Tenant, st *tenantState) (*syncapi.Public, error) {
 		return nil, err
 	}
 	return &syncapi.Public{Kind: "tenant", Name: t.Name, Data: data, Limits: json.RawMessage(`{}`), KnownIDs: ids}, nil
+}
+
+// keepDays is what the privacy note says (design 3.8): the days after the
+// meeting until the request state and the booking event are deleted. The
+// event goes no later than the state (booking.Retain). A tenant that keeps
+// its events (keep_events = 0) gets 0: the page then names no time.
+func (a *App) keepDays(t *Tenant) int {
+	if t.Settings.KeepEvents.D() == 0 {
+		return 0
+	}
+	const day = 24 * time.Hour
+	return int((a.Retain.Requests + day - 1) / day)
 }
 
 // send is the send phase: the tenants in this run's order, each up to its
