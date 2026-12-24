@@ -4,6 +4,7 @@ package slotenc
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"reflect"
 	"testing"
@@ -68,13 +69,42 @@ func TestExpandRefuses(t *testing.T) {
 	for name, e := range map[string]Encoded{
 		"bad base":   {Base: "x", Len: 30, Runs: [][2]int{{0, 1}}},
 		"bad len":    {Base: "2026-12-21T08:00Z", Len: 5, Runs: [][2]int{{0, 1}}},
+		"long len":   {Base: "2026-12-21T08:00Z", Len: 241, Runs: [][2]int{{0, 1}}},
 		"decreasing": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{60, 1}, {30, 1}}},
 		"zero count": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{0, 0}}},
 		"too many":   {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{0, maxExpand + 1}}},
+		// Sums that would overflow int: the count over two runs, a huge
+		// count alone, the end of a run, an offset past the horizon.
+		"too many in sum": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{0, maxExpand}, {4800000, math.MaxInt}}},
+		"wrapping sum":    {Base: "2026-12-21T08:00Z", Len: 10, Runs: [][2]int{{0, maxExpand}, {maxOffset, math.MaxInt}}},
+		"one more in sum": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{0, maxExpand / 2}, {maxOffset, maxExpand/2 + 1}}},
+		"huge count":      {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{0, math.MaxInt}}},
+		"huge end":        {Base: "2026-12-21T08:00Z", Len: 240, Runs: [][2]int{{math.MaxInt - 10, 2}, {0, 1}}},
+		"far offset":      {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{maxOffset + 1, 1}}},
+		"far last start":  {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{maxOffset - 29, 2}}},
+		"negative offset": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{math.MinInt, 1}}},
 	} {
-		if _, err := e.Expand(); err == nil {
-			t.Errorf("%s: expanded", name)
+		// check first: a list it lets through could expand for ever.
+		if _, err := e.check(); err == nil {
+			t.Errorf("%s: check passed", name)
+			continue
 		}
+		if _, err := e.Expand(); err == nil || err.Error() != "slots: runs not increasing or too many slots" && err.Error() != "slots: bad base or length" {
+			t.Errorf("%s: %v", name, err)
+		}
+		// Has answers no for every slot of a refused list, also for one
+		// that a wrapped sum would let through.
+		for _, id := range []string{"2026-12-21T08:00Z/30", "2026-12-21T08:00Z/240", "2026-12-21T08:30Z/30"} {
+			if e.Has(id) {
+				t.Errorf("%s: Has(%s)", name, id)
+			}
+		}
+	}
+	// The bounds themselves are allowed: maxExpand slots over two runs,
+	// the last slot starting at maxOffset.
+	e := Encoded{Base: "2026-12-21T08:00Z", Len: 10, Runs: [][2]int{{0, maxExpand / 2}, {maxOffset - (maxExpand/2-1)*10, maxExpand / 2}}}
+	if ids, err := e.Expand(); err != nil || len(ids) != maxExpand || !e.Has(ids[maxExpand-1]) {
+		t.Fatalf("bounds: %d %v", len(ids), err)
 	}
 }
 

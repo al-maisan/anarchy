@@ -51,26 +51,47 @@ func Encode(starts []time.Time, slot time.Duration) Encoded {
 // check keeps real lists far below, design 3.20).
 const maxExpand = 20000
 
+// maxOffset caps every slot start in minutes after Base: Base is the first
+// slot and the horizon is at most 365 days (design 3.20).
+const maxOffset = 400 * 24 * 60
+
+// check refuses a bad base or length and runs that are not increasing or
+// out of bounds. Each run is bounded before any sum uses it, so no sum can
+// overflow (a pushed list is untrusted input to the api).
+func (e Encoded) check() (time.Time, error) {
+	base, err := time.Parse("2006-01-02T15:04Z", e.Base)
+	if err != nil || e.Len < 10 || e.Len > 240 {
+		return time.Time{}, errors.New("slots: bad base or length")
+	}
+	n, last := 0, -1
+	for _, r := range e.Runs {
+		if r[0] <= last || r[0] > maxOffset || r[1] < 1 || r[1] > maxExpand-n {
+			return time.Time{}, errors.New("slots: runs not increasing or too many slots")
+		}
+		n += r[1]
+		last = r[0] + (r[1]-1)*e.Len
+		if last > maxOffset {
+			return time.Time{}, errors.New("slots: runs not increasing or too many slots")
+		}
+	}
+	return base, nil
+}
+
 // Expand turns runs back into slot IDs; it is the reference for the web
 // app's expansion (shared test vectors in testdata/vectors.json).
 func (e Encoded) Expand() ([]string, error) {
 	if len(e.Runs) == 0 {
 		return []string{}, nil
 	}
-	base, err := time.Parse("2006-01-02T15:04Z", e.Base)
-	if err != nil || e.Len < 10 || e.Len > 240 {
-		return nil, errors.New("slots: bad base or length")
+	base, err := e.check()
+	if err != nil {
+		return nil, err
 	}
 	var out []string
-	last := -1
 	for _, r := range e.Runs {
-		if r[0] <= last || r[1] < 1 || len(out)+r[1] > maxExpand {
-			return nil, errors.New("slots: runs not increasing or too many slots")
-		}
 		for k := 0; k < r[1]; k++ {
 			out = append(out, ID(base.Add(time.Duration(r[0]+k*e.Len)*time.Minute), time.Duration(e.Len)*time.Minute))
 		}
-		last = r[0] + (r[1]-1)*e.Len
 	}
 	return out, nil
 }
@@ -88,9 +109,8 @@ func (e Encoded) MarshalJSON() ([]byte, error) {
 // expanding the list.
 func (e Encoded) Has(id string) bool {
 	start, slot, ok := Parse(id)
-	base, err := time.Parse("2006-01-02T15:04Z", e.Base)
-	n := int(slot / time.Minute)
-	if !ok || err != nil || n != e.Len || e.Len < 10 {
+	base, err := e.check()
+	if !ok || err != nil || int(slot/time.Minute) != e.Len {
 		return false
 	}
 	off := int(start.Sub(base) / time.Minute)
