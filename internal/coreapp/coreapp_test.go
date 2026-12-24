@@ -169,17 +169,20 @@ func newRig(t *testing.T) *rig {
 	for i := range days {
 		days[i] = [][2]int{{0, 24 * 60}}
 	}
-	set := config.Settings{Title: "Office hours", DisplayName: "Anna", TimeZone: "UTC", NoticeAddress: "anna@example.org"}
+	set := config.Settings{Title: "Office hours", DisplayName: "Anna", TimeZone: "UTC", NoticeAddress: "anna@example.org",
+		BookingSharePercent: 50, BookingsPerDay: 10, BookingsPerWeek: 30, ConfirmMailsDay: 4, MailsDay: 12}
 	ten := &Tenant{Name: anna, Settings: set, Cal: g.cal, Book: booking.Tenant{
 		Name: anna, Title: set.Title, DisplayName: set.DisplayName, Sender: "booking@example.org",
 		Busy: anna + "/calendar", Bookings: anna + "/bookings",
 		Params:          slots.Params{Loc: time.UTC, Days: days, Slot: 30 * time.Minute, MinNotice: time.Hour, Horizon: 2 * 24 * time.Hour},
-		ConfirmLifetime: 30 * time.Minute, Masters: keys.Masters{1: make([]byte, 32)}, Epoch: 1}}
+		ConfirmLifetime: 30 * time.Minute, Masters: keys.Masters{1: make([]byte, 32)}, Epoch: 1,
+		Caps: booking.Caps{ConfirmsPerAddressDay: 3, FutureBookingsPerAddress: 2}}}
 	broken := &Tenant{Name: "bob-a1b2c3", Err: errors.New("bad file")}
 	g.app = &App{StateDir: dir, BaseURL: "https://book.example.org", Host: "book.example.org", IDDomain: "mail.example.org", Refresh: 5 * time.Minute,
 		Quota: 150, Retain: booking.Retention{Requests: 30 * 24 * time.Hour, Unconfirmed: 2 * 24 * time.Hour},
 		Tenants: []*Tenant{ten, broken}, Sync: sc, Relay: g.relay, DNS: dns{}, NoMail: nm,
-		Now: func() time.Time { return g.now }, NewID: keys.NewRequestID, Log: io.Discard}
+		Now: func() time.Time { return g.now }, NewID: keys.NewRequestID, Log: io.Discard,
+		Limits: Limits{ConfirmDay: 100, TotalDay: 280, AddressDay: 6}}
 	return g
 }
 
@@ -455,12 +458,18 @@ func TestRotateAndBroken(t *testing.T) {
 
 // One tenant's unreadable state stops neither the push nor the mails of
 // the others (design 3.16).
-func TestBrokenStateIsolated(t *testing.T) {
-	g := newRig(t)
+// addTenant adds a second tenant like the first one.
+func (g *rig) addTenant(name string) *Tenant {
 	other := *g.app.Tenants[0]
-	other.Name, other.Cal = "zed-999999", &fakeCal{objs: map[string]string{}}
+	other.Name, other.Cal = name, &fakeCal{objs: map[string]string{}}
 	other.Book.Name, other.Book.Busy, other.Book.Bookings = other.Name, other.Name+"/calendar", other.Name+"/bookings"
 	g.app.Tenants = append(g.app.Tenants, &other)
+	return &other
+}
+
+func TestBrokenStateIsolated(t *testing.T) {
+	g := newRig(t)
+	other := g.addTenant("zed-999999")
 	g.run(t)
 	_, enc, _ := g.data(t)
 	ids, _ := enc.Expand()

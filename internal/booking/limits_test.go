@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package booking
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/al-maisan/anarchy/internal/core"
+	"github.com/al-maisan/anarchy/internal/mail"
+	"github.com/al-maisan/anarchy/internal/syncapi"
+)
+
+// fakeGuard is core's shared state for the tests.
+type fakeGuard struct {
+	blocked map[string]bool
+	tokens  map[string]bool // valid never-mail tokens
+	added   []string
+	full    bool
+	capped  map[string]bool
+	counted []string
+}
+
+func (f *fakeGuard) Blocked(addr string) bool { return f.blocked[addr] }
+func (f *fakeGuard) NoMail(tok string) (bool, error) {
+	if !f.tokens[tok] {
+		return false, nil
+	}
+	if f.full {
+		return false, ErrNoMailFull
+	}
+	f.added = append(f.added, tok)
+	return true, nil
+}
+func (f *fakeGuard) AddressAllowed(addr string) bool         { return !f.capped[addr] }
+func (f *fakeGuard) AddressCounted(addr string, _ time.Time) { f.counted = append(f.counted, addr) }
+
+// bookAt adds a book entry for email and slot and returns the turn's report.
+func (g *rig) bookAt(t *testing.T, email, slot string) Report {
+	t.Helper()
+	return g.turn(t, g.book(fmt.Sprintf("00000000-0000-4000-8000-%012d", g.n+1), email, slot))
+}
+
+// slotN is the n-th slot after slotA on the same day.
+func slotN(n int) string {
+	return time.Date(2027, 1, 5, 8, 0, 0, 0, time.UTC).Add(time.Duration(n)*30*time.Minute).Format("2006-01-02T15:04Z") + "/30"
+}
+
+// Each limit on new requests drops with its own reason and nothing else.
+func TestLimitsNewRequest(t *testing.T) {
+	// Per address per day: every spelling of the address counts; a day
+	// later it is allowed again.
+	g := newRig(t)
+	for i, a := range []string{"Guest@example.net", "guest+a@example.net", "guest+b@EXAMPLE.net"} {
+		if rep := g.bookAt(t, a, slotN(i)); rep.Added != 1 {
+			t.Fatalf("request %d: %+v", i, rep)
+		}
+	}
+	if rep := g.bookAt(t, "guest@example.net", slotN(4)); rep.Dropped["address_day"] != 1 || rep.Added != 0 {
+		t.Errorf("fourth of the day: %+v", rep)
+	}
+	g.now = t0.Add(day)
+	if rep := g.bookAt(t, "guest@example.net", "2027-01-06T09:00Z/30"); rep.Added != 1 {
+		t.Errorf("a day later: %+v", rep)
+	}
+
+	// Future bookings per address: two booked, the third request is dropped.
+	g = newRig(t)
+	for i := 0; i < 2; i++ {
+		g.bookAt(t, "guest@example.net", slotN(2*i))
+		var r *req
+		for _, x := range g.all(t) {
+			if x.State == New {
+				r = x
+			}
+		}
+		g.mailed(t, r)
+		if rep := g.turn(t, g.confirmEntry(t, r)); rep.Booked != 1 {
+			t.Fatalf("booking %d: %+v", i, rep)
+		}
+	}
+	g.now = t0.Add(day - time.Hour) // the slots are still ahead; the per-day count is not reached (2 < 3)
+	if rep := g.bookAt(t, "guest@example.net", slotN(10)); rep.Dropped["address_future"] != 1 {
+		t.Errorf("third future booking: %+v", rep)
+	}
+
+	// Per domain: 20 addresses of one domain a day, then dropped; a large
+	// provider has no domain cap.
+	g = newRig(t)
+	for i := 0; i < DomainDay; i++ {
+		if rep := g.bookAt(t, fmt.Sprintf("g%d@small.example", i), slotN(i%18)); rep.Added != 1 {
+			t.Fatalf("domain request %d: %+v", i, rep)
+		}
+	}
+	if rep := g.bookAt(t, "other@small.example", slotN(1)); rep.Dropped["domain_day"] != 1 {
+		t.Errorf("21st of the domain: %+v", rep)
+	}
+	for i := 0; i < DomainDay+1; i++ {
+		if rep := g.bookAt(t, fmt.Sprintf("g%d@gmail.com", i), slotN(i%18)); rep.Added != 1 {
+			t.Fatalf("large provider request %d: %+v", i, rep)
+		}
+	}
+
+	// Pause and the never-mail list (the state quota is core's, #97).
+	g = newRig(t)
+	g.m.Off = true
+	if rep := g.bookAt(t, "c@example.net", slotA); rep.Dropped["paused"] != 1 {
+		t.Errorf("paused: %+v", rep)
+	}
+	g.m.Off = false
+	g.m.Guard = &fakeGuard{blocked: map[string]bool{"d@example.net": true}}
+	if rep := g.bookAt(t, "d@example.net", slotA); rep.Dropped["nomail"] != 1 || rep.Added != 0 {
+		t.Errorf("never-mail address: %+v", rep)
+	}
+	if rep := g.bookAt(t, "e@example.net", slotA); rep.Added != 1 {
+		t.Errorf("other address: %+v", rep)
+	}
+}
+
+// A never-mail entry: a valid token goes on the list, a bad one is
+// dropped, a full list drops it with an alert; the copy goes each time.
+func TestNoMailEntry(t *testing.T) {
+	g := newRig(t)
+	f := &fakeGuard{tokens: map[string]bool{"good": true}}
+	g.m.Guard = f
+	nm := func(tok string) core.Pending { return g.entry(syncapi.Entry{Type: syncapi.TypeNoMail, Token: tok}) }
+	if rep := g.turn(t, nm("good")); rep.NoMail != 1 || len(f.added) != 1 {
+		t.Errorf("valid token: %+v", rep)
+	}
+	if rep := g.turn(t, nm("bad")); rep.Dropped["nomail_token"] != 1 || len(f.added) != 1 {
+		t.Errorf("bad token: %+v", rep)
+	}
+	f.full = true
+	if rep := g.turn(t, nm("good")); rep.Dropped["nomail_full"] != 1 || len(rep.Alerts) != 1 || rep.Alerts[0] != "nomail_full" {
+		t.Errorf("full list: %+v", rep)
+	}
+	if len(g.done) != 3 {
+		t.Errorf("copies deleted: %d", len(g.done))
+	}
+}
+
+// The global budgets win over the tenant's; an unknown tenant sends
+// nothing; the reasons follow the counts.
+func TestBudget(t *testing.T) {
+	b := NewBudget(2, 3)
+	b.Add("a", 10, 10, Summary{ConfirmMails: 1, Mails: 1})
+	b.Add("b", 10, 10, Summary{})
+	if !b.allow("b", MailConfirm) {
+		t.Fatal("first global confirm refused")
+	}
+	b.count("b", MailConfirm)
+	if b.allow("b", MailConfirm) || !b.allow("b", MailBooked) {
+		t.Error("global confirm budget does not win over the tenant's")
+	}
+	if got := b.Reasons("b"); len(got) != 1 || got[0] != "mail_global_confirm" {
+		t.Errorf("reasons %v", got)
+	}
+	b.count("a", MailBooked)
+	if b.allow("a", MailBooked) {
+		t.Error("global total budget does not win")
+	}
+	if got := b.Reasons("a"); len(got) != 2 || got[1] != "mail_global_total" {
+		t.Errorf("reasons %v", got)
+	}
+	if b.allow("nobody", MailBooked) || NewBudget(10, 10).allow("nobody", MailBooked) {
+		t.Error("unknown tenant may send")
+	}
+	c := NewBudget(100, 100)
+	c.Add("a", 1, 2, Summary{ConfirmMails: 1, Mails: 1})
+	if c.allow("a", MailConfirm) || !c.allow("a", MailBooked) {
+		t.Error("tenant confirm budget")
+	}
+	if got := c.Reasons("a"); len(got) != 1 || got[0] != "confirm_budget" {
+		t.Errorf("reasons %v", got)
+	}
+	c.count("a", MailBooked)
+	if c.allow("a", MailNotice) {
+		t.Error("tenant total budget")
+	}
+	if got := c.Reasons("a"); len(got) != 2 || got[1] != "mail_total" {
+		t.Errorf("reasons %v", got)
+	}
+}
+
+// Over a budget a mail waits (still due) and goes out once there is room.
+func TestSendBudget(t *testing.T) {
+	g := newRig(t)
+	g.newReq(t, "a@example.net")
+	g.newReq(t, "b@example.net")
+	relay := &fakeRelay{}
+	o := g.outbox(t, relay, fakeDNS{})
+	o.Budget = NewBudget(100, 100)
+	o.Budget.Add(g.m.T.Name, 1, 12, Summary{})
+	if rep := g.send(t, o); rep.Sent != 1 || rep.Waiting != 1 || len(relay.mails) != 1 {
+		t.Fatalf("report %+v", rep)
+	}
+	waiting := g.byEmail(t, relay.mails[0].to)
+	other := "a@example.net"
+	if waiting.d.Email == other {
+		other = "b@example.net"
+	}
+	if r := g.byEmail(t, other); r.d.Mails[MailConfirm] != "due" || r.State != New {
+		t.Errorf("waiting mail: %s %v", r.State, r.d.Mails)
+	}
+	o.Budget = NewBudget(100, 100)
+	o.Budget.Add(g.m.T.Name, 4, 12, Summary{ConfirmMails: 1, Mails: 1})
+	if rep := g.send(t, o); rep.Sent != 1 {
+		t.Errorf("with room: %+v", rep)
+	}
+}
+
+// What the relay refused costs no budget and is not counted; an accepted
+// mail, an unknown outcome and a crash after the attempt record count.
+func TestSendCounts(t *testing.T) {
+	for _, c := range []struct {
+		out  mail.Outcome
+		want int
+	}{{mail.Retry, 0}, {mail.Failed, 0}, {mail.Deferred, 0}, {mail.Accepted, 1}, {mail.Unknown, 1}} {
+		g := newRig(t)
+		g.newReq(t, "a@example.net")
+		o := g.outbox(t, &fakeRelay{outs: []mail.Outcome{c.out}}, fakeDNS{})
+		f := &fakeGuard{}
+		o.Guard = f
+		o.Send(t.Context(), g.now.Add(time.Minute))
+		r := g.byEmail(t, "a@example.net")
+		s, err := Summarize(g.m.Store, g.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(r.d.Counted) != c.want || s.Mails != c.want || s.ConfirmMails != c.want || len(f.counted) != c.want ||
+			o.Budget.tenants[g.m.T.Name].total != c.want {
+			t.Errorf("outcome %v: counted %v, summary %+v, address counts %v", c.out, r.d.Counted, s, f.counted)
+		}
+	}
+	// A crash after the attempt record: counted once, when found.
+	g := newRig(t)
+	r := g.newReq(t, "a@example.net")
+	r.d.Attempts = map[string]*Attempt{MailConfirm: {InFlight: true}}
+	if err := g.m.save(r); err != nil {
+		t.Fatal(err)
+	}
+	g.send(t, g.outbox(t, &fakeRelay{}, fakeDNS{}))
+	if s, _ := Summarize(g.m.Store, g.now); s.ConfirmMails != 1 {
+		t.Errorf("crash after the attempt record: %+v", s)
+	}
+}
+
+// The never-mail list blocks guest mails only; a follow-up mail whose slot
+// has passed is dropped; the service-wide address cap ends a confirm mail.
+func TestSendGate(t *testing.T) {
+	g := newRig(t)
+	r := g.request(t, "guest@example.net", slotA)
+	g.turn(t, g.confirmEntry(t, r))
+	wantState(t, g.byEmail(t, "guest@example.net"), Booked, MailBooked, MailNotice)
+	relay := &fakeRelay{}
+	o := g.outbox(t, relay, fakeDNS{})
+	o.Guard = &fakeGuard{blocked: map[string]bool{"guest@example.net": true}}
+	if rep := g.send(t, o); rep.Sent != 1 || rep.NoMail != 1 || len(relay.mails) != 1 || relay.mails[0].to != "anna@example.org" {
+		t.Errorf("blocked guest: %+v, %+v", rep, relay.mails)
+	}
+	if r := g.byEmail(t, "guest@example.net"); r.d.Mails[MailBooked] != "ended" {
+		t.Errorf("booked mail: %v", r.d.Mails)
+	}
+
+	g = newRig(t)
+	r = g.request(t, "guest@example.net", slotA)
+	g.turn(t, g.confirmEntry(t, r))
+	g.now = time.Date(2027, 1, 5, 9, 0, 0, 0, time.UTC) // the slot starts
+	relay = &fakeRelay{}
+	if rep := g.send(t, g.outbox(t, relay, fakeDNS{})); rep.Past != 2 || len(relay.mails) != 0 {
+		t.Errorf("past slot: %+v", rep)
+	}
+
+	g = newRig(t)
+	g.newReq(t, "guest@example.net")
+	relay = &fakeRelay{}
+	o = g.outbox(t, relay, fakeDNS{})
+	o.Guard = &fakeGuard{capped: map[string]bool{"guest@example.net": true}}
+	if rep := g.send(t, o); rep.AddressCap != 1 || len(relay.mails) != 0 {
+		t.Errorf("address cap: %+v", rep)
+	}
+	if r := g.byEmail(t, "guest@example.net"); r.State != Expired || r.d.Mails[MailConfirm] != "ended" {
+		t.Errorf("capped request: %s %v", r.State, r.d.Mails)
+	}
+}
+
+// The never-mail gate decides by the recipient: every mail to the tenant
+// goes out for a listed guest, every mail to the guest ends.
+func TestSendGateRecipient(t *testing.T) {
+	for _, c := range []struct {
+		kind     string
+		host     bool // the tenant cancelled
+		toTenant bool
+	}{
+		{MailNotice, false, true}, {MailCancelNotice, false, true}, {MailCancelNotice, true, true},
+		{MailGoneNotice, false, true}, {MailCancelFailed, true, true},
+		{MailCancelFailed, false, false}, {MailCancel, true, false}, {MailBooked, false, false},
+	} {
+		g := newRig(t)
+		r := g.request(t, "guest@example.net", slotA)
+		g.turn(t, g.confirmEntry(t, r))
+		r = g.byEmail(t, "guest@example.net")
+		r.d.Mails, r.d.CancelHost = map[string]string{c.kind: "due"}, c.host
+		if err := g.m.save(r); err != nil {
+			t.Fatal(err)
+		}
+		relay := &fakeRelay{}
+		o := g.outbox(t, relay, fakeDNS{})
+		o.Guard = &fakeGuard{blocked: map[string]bool{"guest@example.net": true}}
+		rep := g.send(t, o)
+		if c.toTenant != toTenant(r, c.kind) {
+			t.Errorf("%s host %v: toTenant %v", c.kind, c.host, !c.toTenant)
+		}
+		if c.toTenant && (rep.Sent != 1 || rep.NoMail != 0 || len(relay.mails) != 1 || relay.mails[0].to != "anna@example.org") {
+			t.Errorf("%s host %v to the tenant: %+v %+v", c.kind, c.host, rep, relay.mails)
+		}
+		if !c.toTenant && (rep.Sent != 0 || rep.NoMail != 1 || len(relay.mails) != 0 || g.byEmail(t, "guest@example.net").d.Mails[c.kind] != "ended") {
+			t.Errorf("%s host %v to the guest: %+v %+v", c.kind, c.host, rep, relay.mails)
+		}
+	}
+}
+
+// The summary is read from the request files: sends of the last day,
+// bookings of the last day and week, future bookings, files.
+func TestSummarize(t *testing.T) {
+	g := newRig(t)
+	r := g.request(t, "guest@example.net", slotA)
+	g.turn(t, g.confirmEntry(t, r))
+	r = g.byEmail(t, "guest@example.net")
+	r.d.Counted = []Count{{MailConfirm, t0.Add(-25 * time.Hour).UnixMilli()}, {MailConfirm, t0.Add(-time.Hour).UnixMilli()}, {MailBooked, t0.UnixMilli()}}
+	if err := g.m.save(r); err != nil {
+		t.Fatal(err)
+	}
+	g.newReq(t, "other@example.net")
+	s, err := Summarize(g.m.Store, g.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s != (Summary{ConfirmMails: 1, Mails: 2, NewDay: 1, NewWeek: 1, Future: 1}) {
+		t.Errorf("summary %+v", s)
+	}
+	if s, _ = Summarize(g.m.Store, t0.Add(2*day)); s.NewDay != 0 || s.NewWeek != 1 || s.Future != 0 || s.Mails != 0 {
+		t.Errorf("two days later %+v", s)
+	}
+	if s, _ = Summarize(g.m.Store, t0.Add(week)); s.NewWeek != 0 {
+		t.Errorf("a week later %+v", s)
+	}
+	if !BookingsCapped(Summary{Future: 1}, 1, 50, 10, 30) || BookingsCapped(Summary{Future: 1}, 2, 50, 10, 30) ||
+		!BookingsCapped(Summary{NewDay: 10}, 100, 50, 10, 30) || !BookingsCapped(Summary{NewWeek: 30}, 100, 50, 10, 30) ||
+		BookingsCapped(Summary{}, 0, 50, 10, 30) {
+		t.Error("booking caps")
+	}
+}
+
+// countSend keeps two days of counts and at most maxCounts.
+func TestCountSend(t *testing.T) {
+	var d Data
+	countSend(&d, MailConfirm, t0)
+	countSend(&d, MailBooked, t0.Add(keepCount))
+	if len(d.Counted) != 1 || d.Counted[0].Kind != MailBooked {
+		t.Errorf("old count kept: %+v", d.Counted)
+	}
+	for i := 0; i < maxCounts+5; i++ {
+		countSend(&d, MailNotice, t0.Add(keepCount))
+	}
+	if len(d.Counted) != maxCounts {
+		t.Errorf("%d counts", len(d.Counted))
+	}
+}

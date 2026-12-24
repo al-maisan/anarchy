@@ -56,6 +56,7 @@ func TestClockStep(t *testing.T) {
 		oldExpired(t, g, old, g.now.Add(-10*day))
 		addBook(t, g, ids[0])
 		g.app.Tenants[0].Settings.Title = "Changed" // new data that a working run would push
+		g.app.Limits.ConfirmDay = 0                 // and a new pause reason it would store
 		before, _ := os.ReadFile(filepath.Join(g.app.StateDir, "tenants", anna, "core.json"))
 		g.now = g.now.Add(step)
 		for i := 0; i < 2; i++ { // and the next run, with a sane step, too
@@ -76,8 +77,8 @@ func TestClockStep(t *testing.T) {
 			if es, _ := os.ReadDir(filepath.Join(g.app.StateDir, "incoming")); len(es) != 0 {
 				t.Errorf("%s: intake in a run with a clock step", name)
 			}
-			if len(g.relay.mails) != 0 {
-				t.Errorf("%s: mail in a run with a clock step", name)
+			if len(g.relay.mails) != 0 || g.app.budget != nil {
+				t.Errorf("%s: mail or a mail budget in a run with a clock step", name)
 			}
 			if after, _ := os.ReadFile(filepath.Join(g.app.StateDir, "tenants", anna, "core.json")); string(after) != string(before) {
 				t.Errorf("%s: tenant state changed in a run with a clock step", name)

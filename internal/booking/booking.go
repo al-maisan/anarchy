@@ -77,6 +77,7 @@ type Data struct {
 	EventDone       bool                `json:"event_done,omitempty"`  // retention: the booking event was deleted, was gone, or is not core's (retain.go)
 	CancelMS        int64               `json:"cancel_ms,omitempty"`   // when cancelling began (its deadline, cancel.go)
 	CancelHost      bool                `json:"cancel_host,omitempty"` // the tenant cancelled (host-cancel link)
+	Counted         []Count             `json:"counted,omitempty"`     // counted sends (limits.go)
 }
 
 // Calendar is what the machine needs of the CalDAV client.
@@ -99,6 +100,7 @@ type Tenant struct {
 	VideoTemplate   string // "" = no video rooms
 	Masters         keys.Masters
 	Epoch           int // the current epoch: new requests use it
+	Caps            Caps
 }
 
 // Machine runs one tenant's turn.
@@ -109,12 +111,14 @@ type Machine struct {
 	Now   func() time.Time
 	NewID func() (string, error)
 	Done  func(hash string) error // deletes an intake copy (core.Intake.Done)
+	Off   bool                    // new bookings off: the page is paused (design 3.18)
+	Guard Guard                   // the never-mail list and the service-wide address count
 }
 
 // Report counts what a turn did, and the alerts it raised (kinds only).
 type Report struct {
 	Added, Confirmed, Booked, Taken, Failed int
-	Cancelled, Gone                         int
+	Cancelled, Gone, NoMail                 int
 	Dropped                                 map[string]int // by reason
 	Alerts                                  []string
 }
@@ -212,8 +216,8 @@ func markSent(state *string, d *Data, kind string, at time.Time) {
 // Turn is one tenant's turn: resume the requests in booking and
 // cancelling, then the waiting confirmed ones (in confirm order), then
 // apply the new entries, then expire unconfirmed requests. Entries of
-// other types (reschedule, nomail) are dropped and counted until their
-// parts exist.
+// other types (reschedule) are dropped and counted until their parts
+// exist.
 func (m *Machine) Turn(ctx context.Context, entries []core.Pending) (Report, error) {
 	var rep Report
 	rs, err := m.load()
@@ -256,10 +260,12 @@ func (m *Machine) Turn(ctx context.Context, entries []core.Pending) (Report, err
 			err = m.confirm(ctx, rs, p, &rep)
 		case syncapi.TypeCancel:
 			err = m.cancel(ctx, rs, p, &rep)
+		case syncapi.TypeNoMail:
+			err = m.noMail(p, &rep)
 		default:
-			// Reschedule and never-mail are not built yet (#23, #19): such
-			// an entry is dropped and counted, so junk of these kinds cannot
-			// fill incoming/ and block the bookings.
+			// Reschedule is not built yet (#23): such an entry is dropped
+			// and counted, so junk of this kind cannot fill incoming/ and
+			// block the bookings.
 			rep.drop("not_built_" + p.Entry.Type)
 		}
 		if err != nil {
@@ -301,6 +307,9 @@ func (m *Machine) newRequest(rs []*req, p core.Pending, rep *Report) ([]*req, er
 		reason = "email"
 	case e.Note != "" && fields.Text(e.Note, 500) != nil:
 		reason = "note"
+	}
+	if reason == "" {
+		reason = m.limit(rs, e.Email, p.At)
 	}
 	if reason != "" {
 		rep.drop(reason)

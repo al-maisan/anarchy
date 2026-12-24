@@ -100,7 +100,15 @@ func (g *rig) outbox(t *testing.T, relay *fakeRelay, dns fakeDNS) *Outbox {
 		t.Fatal(err)
 	}
 	return &Outbox{T: g.m.T, Notice: "anna@example.org", ReplyTo: "booking@example.org", BaseURL: "https://book.example.org",
-		IDDomain: "mail.example.org", NoMail: nm, Store: g.m.Store, Relay: relay, DNS: dns, Now: func() time.Time { return g.now }}
+		IDDomain: "mail.example.org", NoMail: nm, Store: g.m.Store, Relay: relay, DNS: dns, Now: func() time.Time { return g.now },
+		Budget: roomyBudget(g.m.T.Name)}
+}
+
+// roomyBudget is a budget no test reaches unless it means to.
+func roomyBudget(tenant string) *Budget {
+	b := NewBudget(1000, 1000)
+	b.Add(tenant, 1000, 1000, Summary{})
+	return b
 }
 
 func (g *rig) send(t *testing.T, o *Outbox) SendReport {

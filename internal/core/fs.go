@@ -132,11 +132,15 @@ func Lock(path string) (func(), error) {
 	}, nil
 }
 
-// Caps of core's two small state files of other parts (internal/coreapp):
-// a tenant's slot state (its slots plus a few fields) and the run state.
+// Caps of core's small state files of other parts (internal/coreapp): a
+// tenant's slot state (its slots plus a few fields), the run state, the
+// never-mail list (kept for ever; about 60,000 entries) and the day's
+// service-wide count of confirm mails per address (about 14,000 entries).
 const (
 	MaxTenantState = syncapi.MaxPublic + 4<<10
 	MaxRunState    = 4 << 10
+	MaxNoMailList  = 4 << 20
+	MaxAddrDay     = 1 << 20
 )
 
 // WriteTenantState writes <state>/tenants/<name>/core.json durably.
@@ -159,6 +163,29 @@ func ReadTenantState(stateDir, tenant string) ([]byte, error) {
 	return readCapped(filepath.Join(stateDir, "tenants", tenant, "core.json"), MaxTenantState)
 }
 
+// RequestDirs lists the tenant names under <state>/tenants that have a
+// requests directory (also of tenants no longer configured), sorted. A
+// symlink or a name that is not a tenant name is skipped.
+func RequestDirs(stateDir string) ([]string, error) {
+	es, err := os.ReadDir(filepath.Join(stateDir, "tenants"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range es {
+		if !e.IsDir() || !tenantRe.MatchString(e.Name()) {
+			continue
+		}
+		if fi, err := os.Lstat(filepath.Join(stateDir, "tenants", e.Name(), "requests")); err == nil && fi.IsDir() {
+			out = append(out, e.Name())
+		}
+	}
+	return out, nil
+}
+
 // WriteRunState writes <state>/run.json durably.
 func WriteRunState(stateDir string, b []byte) error {
 	if len(b) > MaxRunState {
@@ -170,4 +197,30 @@ func WriteRunState(stateDir string, b []byte) error {
 // ReadRunState reads it; a missing file is os.ErrNotExist.
 func ReadRunState(stateDir string) ([]byte, error) {
 	return readCapped(filepath.Join(stateDir, "run.json"), MaxRunState)
+}
+
+// WriteNoMailList writes <state>/nomail.json durably.
+func WriteNoMailList(stateDir string, b []byte) error {
+	if len(b) > MaxNoMailList {
+		return errors.New("never-mail list too large")
+	}
+	return writeAtomic(stateDir, "nomail.json", b)
+}
+
+// ReadNoMailList reads it; a missing file is os.ErrNotExist.
+func ReadNoMailList(stateDir string) ([]byte, error) {
+	return readCapped(filepath.Join(stateDir, "nomail.json"), MaxNoMailList)
+}
+
+// WriteAddrDay writes <state>/addr-day.json durably.
+func WriteAddrDay(stateDir string, b []byte) error {
+	if len(b) > MaxAddrDay {
+		return errors.New("address count too large")
+	}
+	return writeAtomic(stateDir, "addr-day.json", b)
+}
+
+// ReadAddrDay reads it; a missing file is os.ErrNotExist.
+func ReadAddrDay(stateDir string) ([]byte, error) {
+	return readCapped(filepath.Join(stateDir, "addr-day.json"), MaxAddrDay)
 }

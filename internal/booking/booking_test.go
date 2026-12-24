@@ -152,7 +152,8 @@ func newRig(t *testing.T) *rig {
 			Busy: "anna/calendar", Bookings: "anna/bookings",
 			Params:          slots.Params{Loc: time.UTC, Days: days, Slot: 30 * time.Minute, Buffer: 10 * time.Minute, MinNotice: time.Hour, Horizon: 7 * 24 * time.Hour},
 			ConfirmLifetime: 30 * time.Minute, VideoTemplate: "https://video.example.org/{room}",
-			Masters: keys.Masters{1: make([]byte, 32), 2: append(make([]byte, 31), 1)}, Epoch: 2},
+			Masters: keys.Masters{1: make([]byte, 32), 2: append(make([]byte, 31), 1)}, Epoch: 2,
+			Caps: Caps{ConfirmsPerAddressDay: 3, FutureBookingsPerAddress: 2}},
 		Store: st, Cal: g.cal,
 		Now:   func() time.Time { return g.now },
 		NewID: keys.NewRequestID,
@@ -554,12 +555,13 @@ func TestConfirmToken(t *testing.T) {
 }
 
 // Entry types whose parts are not built yet are dropped and counted; a
-// junk cancel is dropped as an unknown ID.
+// junk cancel is dropped as an unknown ID; a never-mail entry without a
+// guard is dropped too.
 func TestOtherEntriesDropped(t *testing.T) {
 	g := newRig(t)
 	rep := g.turn(t, g.entry(syncapi.Entry{Type: syncapi.TypeCancel, Token: "x"}), g.entry(syncapi.Entry{Type: syncapi.TypeNoMail, Token: "x"}),
 		g.entry(syncapi.Entry{Type: syncapi.TypeReschedule, Token: "x"}))
-	if rep.Dropped["unknown_id"] != 1 || rep.Dropped["not_built_nomail"] != 1 || rep.Dropped["not_built_reschedule"] != 1 || len(g.done) != 3 {
+	if rep.Dropped["unknown_id"] != 1 || rep.Dropped["nomail_off"] != 1 || rep.Dropped["not_built_reschedule"] != 1 || len(g.done) != 3 {
 		t.Errorf("%+v, done %v", rep, g.done)
 	}
 }

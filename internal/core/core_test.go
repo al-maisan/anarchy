@@ -416,3 +416,34 @@ func TestRunOrder(t *testing.T) {
 		t.Errorf("past the push deadline: %s", got)
 	}
 }
+
+// RequestDirs lists only real directories with a requests directory whose
+// name is a tenant name.
+func TestRequestDirs(t *testing.T) {
+	dir := t.TempDir()
+	if ns, err := RequestDirs(dir); err != nil || ns != nil {
+		t.Fatalf("no tenants dir: %v %v", ns, err)
+	}
+	ts := filepath.Join(dir, "tenants")
+	for _, d := range []string{"bob-123456/requests", "no-requests", "Bad_Name/requests", "file-only"} {
+		if err := os.MkdirAll(filepath.Join(ts, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ts, "file-only", "requests"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(ts, "bob-123456"), filepath.Join(ts, "link-123456")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(ts, "inner-link"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(ts, "bob-123456", "requests"), filepath.Join(ts, "inner-link", "requests")); err != nil {
+		t.Fatal(err)
+	}
+	ns, err := RequestDirs(dir)
+	if err != nil || strings.Join(ns, ",") != "bob-123456" {
+		t.Errorf("got %v %v", ns, err)
+	}
+}

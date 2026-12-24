@@ -15,8 +15,6 @@ import (
 	"github.com/al-maisan/anarchy/internal/core"
 )
 
-const day = 24 * time.Hour
-
 var (
 	endA = time.Date(2027, 1, 5, 9, 30, 0, 0, time.UTC) // end of slotA
 	ret  = Retention{Requests: 30 * day, Unconfirmed: 2 * day, Events: 30 * day}
@@ -256,5 +254,59 @@ func TestRetainUnreadable(t *testing.T) {
 	}
 	if _, err := Retain(context.Background(), &g.m.T, g.m.Store, g.cal, endA, Retention{}); err == nil || !strings.Contains(err.Error(), "bad times") {
 		t.Errorf("zero times: %v", err)
+	}
+}
+
+// A file the limits still count stays until they no longer do, to the
+// millisecond: a counted send of the last day (any state that can go), a
+// booking confirmed in the last week.
+func TestRetainHeld(t *testing.T) {
+	g := newRig(t)
+	due := endA.Add(30 * day) // when the finished ones would go
+	keep := ret
+	keep.Events = 0
+	sent := due.Add(-time.Hour) // a counted send an hour before
+	var held []*req
+	for _, s := range []string{Expired, Taken, Failed, Cancelled, Booked} {
+		r := g.stored(t, s, slotA, t0)
+		r.d.Counted = []Count{{Kind: MailBooked, MS: due.Add(-3 * day).UnixMilli()}, {Kind: MailBooked, MS: sent.UnixMilli()}}
+		if err := saveReq(g.m.Store, r); err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, r)
+	}
+	booked := g.stored(t, Booked, slotA, t0)
+	confirmed := due.Add(-2 * time.Hour)
+	booked.d.ConfirmMS = confirmed.UnixMilli()
+	if err := saveReq(g.m.Store, booked); err != nil {
+		t.Fatal(err)
+	}
+	if rep := g.retain(t, sent.Add(day-time.Millisecond), keep); rep.States != 0 {
+		t.Fatalf("a file with a counted send of the last day deleted: %+v", rep)
+	}
+	if rep := g.retain(t, sent.Add(day), keep); rep.States != len(held) || !g.has(booked.ID) {
+		t.Fatalf("a day after the send: %+v", rep)
+	}
+	for _, r := range held {
+		if g.has(r.ID) {
+			t.Errorf("%s kept after its send's day", r.State)
+		}
+	}
+	if rep := g.retain(t, confirmed.Add(week-time.Millisecond), keep); rep.States != 0 || !g.has(booked.ID) {
+		t.Fatalf("a booking confirmed in the last week deleted: %+v", rep)
+	}
+	if rep := g.retain(t, confirmed.Add(week), keep); rep.States != 1 || g.has(booked.ID) {
+		t.Fatalf("a week after the confirm: %+v", rep)
+	}
+
+	// Only a booking is held by its confirm time: a cancelled one goes.
+	g = newRig(t)
+	c := g.stored(t, Cancelled, slotA, t0)
+	c.d.ConfirmMS = due.Add(-time.Hour).UnixMilli()
+	if err := saveReq(g.m.Store, c); err != nil {
+		t.Fatal(err)
+	}
+	if rep := g.retain(t, due, keep); rep.States != 1 || g.has(c.ID) {
+		t.Errorf("a cancelled booking held by its confirm time: %+v", rep)
 	}
 }

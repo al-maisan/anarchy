@@ -221,6 +221,11 @@ func (s *Settings) checkRanges(m *Main) error {
 	if s.ConfirmMailsDay > s.MailsDay {
 		return errors.New("confirm_mails_day: must not exceed mails_day")
 	}
+	if s.BookingsPerWeek+s.MailsDay >= m.Core.StateQuota {
+		// Retention keeps the files the limits still count (design 3.20):
+		// about a week of bookings and a day of mails must fit the quota.
+		return fmt.Errorf("bookings_per_week (%d) + mails_day (%d) must be below core.state_quota (%d)", s.BookingsPerWeek, s.MailsDay, m.Core.StateQuota)
+	}
 	days, err := s.Windows.days()
 	if err != nil {
 		return err

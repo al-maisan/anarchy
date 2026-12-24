@@ -53,11 +53,16 @@ type Outbox struct {
 	Relay    Mailer
 	DNS      mail.Resolver
 	Now      func() time.Time
+	Budget   *Budget // the run's mail budgets; nil sends nothing
+	Guard    Guard
 }
 
 // SendReport counts what a send did, and the alerts (kinds only).
 type SendReport struct {
 	Sent, Unknown, Ended int
+	Waiting              int // over a budget: tried again in a later run
+	NoMail, Past         int // ended: never-mail list; slot passed
+	AddressCap           int // ended: service-wide per-address cap
 	Alerts               []string
 }
 
@@ -79,10 +84,11 @@ func (o *Outbox) Send(ctx context.Context, share time.Time) (SendReport, error) 
 	var follow, confirms []job
 	for _, r := range rs {
 		changed := false
-		for _, a := range r.d.Attempts {
+		for kind, a := range r.d.Attempts {
 			if a.InFlight { // a send whose outcome is not known: a crash after the attempt record
 				a.InFlight, a.Unknown = false, a.Unknown+1
 				a.NextMS = now.Add(mail.Backoff(a.Unknown)).UnixMilli()
+				o.counted(r, kind, now)
 				changed = true
 			}
 		}
@@ -130,6 +136,11 @@ func (o *Outbox) Send(ctx context.Context, share time.Time) (SendReport, error) 
 	for _, j := range append(follow, confirms...) {
 		if ctx.Err() != nil || !o.Now().Before(share) {
 			break // the rest goes in the next run
+		}
+		if skip, err := o.gate(j, &rep); err != nil {
+			return rep, err
+		} else if skip {
+			continue
 		}
 		if err := o.send(ctx, j, &rep); err != nil {
 			return rep, err
@@ -211,10 +222,12 @@ func (o *Outbox) send(ctx context.Context, j job, rep *SendReport) error {
 	case mail.Accepted:
 		markSent(&j.r.State, &j.r.d, j.kind, o.Now())
 		rep.Sent++
+		o.counted(j.r, j.kind, o.Now())
 	case mail.Unknown:
 		a.Unknown++
 		a.NextMS = o.Now().Add(mail.Backoff(a.Unknown)).UnixMilli()
 		rep.Unknown++
+		o.counted(j.r, j.kind, o.Now())
 	case mail.Failed:
 		end(j.r, j.kind)
 		rep.Ended++
@@ -252,6 +265,9 @@ func (o *Outbox) build(j job) (msg []byte, to string, err error) {
 	}
 	page := o.BaseURL + "/" + t.Name + "/"
 	m := mail.Message{FromName: t.DisplayName, From: t.Sender, To: r.d.Email, ReplyTo: o.ReplyTo, IDDomain: o.IDDomain, Date: o.Now()}
+	if toTenant(r, j.kind) {
+		m.To, m.ReplyTo = o.Notice, ""
+	}
 	var text mail.Text
 	switch j.kind {
 	case MailConfirm:
@@ -264,7 +280,7 @@ func (o *Outbox) build(j job) (msg []byte, to string, err error) {
 	case MailBooked, MailNotice:
 		cp, rp := keys.Cancel, keys.Reschedule
 		if j.kind == MailNotice {
-			cp, rp, m.To, m.ReplyTo = keys.HostCancel, keys.HostReschedule, o.Notice, ""
+			cp, rp = keys.HostCancel, keys.HostReschedule
 		}
 		cu, err := link("cancel", cp, 0)
 		if err != nil {
@@ -294,7 +310,6 @@ func (o *Outbox) build(j job) (msg []byte, to string, err error) {
 		if j.kind == MailCancel {
 			text, err = mail.CancelText(t.Title, t.DisplayName, slot, r.d.CancelHost, page)
 		} else {
-			m.To, m.ReplyTo = o.Notice, ""
 			text, err = mail.CancelNoticeText(t.Title, r.d.Name, r.d.Email, slot, r.d.CancelHost)
 		}
 		if err != nil {
@@ -310,12 +325,11 @@ func (o *Outbox) build(j job) (msg []byte, to string, err error) {
 		}
 		m.Method = "CANCEL"
 	case MailGoneNotice:
-		m.To, m.ReplyTo = o.Notice, ""
 		text, err = mail.GoneNoticeText(t.Title, r.d.Name, r.d.Email, slot)
 	case MailCancelFailed:
 		p := keys.Cancel
 		if r.d.CancelHost { // the tenant cancelled: the failure goes to the tenant (3.19)
-			p, m.To, m.ReplyTo = keys.HostCancel, o.Notice, ""
+			p = keys.HostCancel
 		}
 		var u string
 		if u, err = link("cancel", p, 0); err != nil {

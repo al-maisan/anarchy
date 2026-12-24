@@ -41,6 +41,8 @@ type RetainReport struct {
 //     no event left: the cancel removed it, or it was gone).
 //
 // A request in cancelling is never deleted: its event may still be there.
+// Nor is one the limits still count (held, limits.go): the counts are
+// derived from the request files.
 //
 // Requests in any other state are never touched. One unreadable request
 // stops the whole clean-up of the tenant (no action on a partial view).
@@ -66,16 +68,17 @@ func Retain(ctx context.Context, t *Tenant, store *core.Store, cal Calendar, now
 			}
 			end = start.Add(slot)
 		}
+		held := held(r, now) // the limits still count it: its file stays
 		switch r.State {
 		case Expired:
-			if !now.Before(time.UnixMilli(r.IntakeMS).Add(ret.Unconfirmed)) {
+			if !held && !now.Before(time.UnixMilli(r.IntakeMS).Add(ret.Unconfirmed)) {
 				if err := store.Delete(r.ID); err != nil {
 					return rep, err
 				}
 				rep.States++
 			}
 		case Taken, Failed, Cancelled:
-			if !now.Before(end.Add(ret.Requests)) {
+			if !held && !now.Before(end.Add(ret.Requests)) {
 				if err := store.Delete(r.ID); err != nil {
 					return rep, err
 				}
@@ -103,7 +106,7 @@ func Retain(ctx context.Context, t *Tenant, store *core.Store, cal Calendar, now
 					return rep, err
 				}
 			}
-			if !now.Before(end.Add(ret.Requests)) && (ret.Events == 0 || r.d.EventDone) {
+			if !held && !now.Before(end.Add(ret.Requests)) && (ret.Events == 0 || r.d.EventDone) {
 				if err := store.Delete(r.ID); err != nil {
 					return rep, err
 				}

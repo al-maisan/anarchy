@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"time"
 
@@ -43,6 +44,16 @@ const (
 	PauseClock  = "clock"
 	PauseQuota  = "quota"
 )
+
+// Limits are the global numbers of design 3.18 and 3.20.
+type Limits struct {
+	ConfirmDay, TotalDay int // the global mail budgets
+	AddressDay           int // service-wide confirm mails per address per day
+	// UnreadConfirmDay and UnreadTotalDay are what the global budgets count
+	// for a tenant whose request files cannot be read (the [defaults]
+	// numbers, or the tenant's own if higher): fail closed.
+	UnreadConfirmDay, UnreadTotalDay int
+}
 
 // Sync is the sync API as a run needs it (syncapi.Client has it).
 type Sync interface {
@@ -77,6 +88,7 @@ type App struct {
 	Now      func() time.Time
 	NewID    func() (string, error)
 	Log      io.Writer // counts and tenant labels only
+	Limits   Limits
 
 	// BadFiles are the tenant files whose name is not a tenant name: no
 	// page, not in the summary (#101). Untrusted file names: Run logs only
@@ -84,6 +96,8 @@ type App struct {
 	BadFiles []string
 
 	intake *core.Intake
+	shared *shared
+	budget *booking.Budget // this run's mail budgets, set by the push
 	order  []*Tenant
 	pushed map[string]bool // tenants whose data the api holds as of this run's push
 	clock  bool            // this run saw a clock step: it only tells the api
@@ -119,6 +133,9 @@ func (a *App) Run(ctx context.Context) (core.Report, error) {
 	a.intake = in
 	if err := in.PruneUnusable(); err != nil {
 		fmt.Fprintf(a.Log, "anarchy core: unusable log not pruned\n")
+	}
+	if a.shared, err = loadShared(a.StateDir, a.NoMail, a.Limits.AddressDay, a.Now()); err != nil {
+		return core.Report{}, err
 	}
 	if a.order, err = a.rotate(); err != nil {
 		return core.Report{}, err
@@ -187,11 +204,13 @@ type tenantState struct {
 	Quota       bool            `json:"quota,omitempty"`     // the request files reached the state quota
 	GoneMass    bool            `json:"gone_mass,omitempty"` // a gone pass found too many (design 3.13); kept until accepted (#35)
 	Pushed      string          `json:"pushed,omitempty"`
+	Limits      []string        `json:"limits,omitempty"` // pause reasons from the limits, as of the last push
 }
 
-// paused lists the pause reasons kept in the tenant's state.
+// paused lists the pause reasons kept in the tenant's state, sorted; each
+// reason has one source, so none appears twice.
 func (st *tenantState) paused() []string {
-	var ps []string
+	ps := slices.Clone(st.Limits)
 	for _, p := range []struct {
 		on     bool
 		reason string
@@ -200,6 +219,7 @@ func (st *tenantState) paused() []string {
 			ps = append(ps, p.reason)
 		}
 	}
+	sort.Strings(ps)
 	return ps
 }
 
@@ -260,7 +280,8 @@ func (a *App) turn(ctx context.Context, t *Tenant, es []core.Pending) error {
 	if es, err = a.quota(t, store, es); err != nil {
 		return err
 	}
-	m := booking.Machine{T: t.Book, Store: store, Cal: t.Cal, Now: a.Now, NewID: a.NewID, Done: a.intake.Done}
+	m := booking.Machine{T: t.Book, Store: store, Cal: t.Cal, Now: a.Now, NewID: a.NewID, Done: a.intake.Done,
+		Off: len(st.paused()) > 0, Guard: a.shared}
 	rep, err := m.Turn(ctx, es)
 	for _, al := range rep.Alerts {
 		fmt.Fprintf(a.Log, "anarchy core: %s: alert %s\n", a.label(t), al)
@@ -402,23 +423,32 @@ type publicConfig struct {
 func (a *App) push(ctx context.Context) error {
 	sum := &syncapi.Public{Kind: "summary", CoreTime: a.Now().UnixMilli(), Host: a.Host, Tenants: []syncapi.TenantState{}}
 	states := map[*Tenant]*tenantState{}
+	sums := map[*Tenant]booking.Summary{}
+	if a.clock { // a run that changes nothing (design 3.13): no budget, no new reasons
+		a.budget = nil
+		a.loadStates(states)
+	} else if err := a.newBudget(states, sums); err != nil {
+		return err
+	}
 	for _, t := range a.Tenants {
 		ts := syncapi.TenantState{Name: t.Name, Paused: []string{}}
 		if a.clock {
 			ts.Paused = append(ts.Paused, PauseClock)
 		}
-		if t.Err != nil {
-			ts.Paused = append(ts.Paused, PauseConfig)
-		} else {
-			// One tenant's broken state must not stop the push of the others
-			// (design 3.16): it gets no data push and goes stale.
-			if st, err := a.loadState(t); err != nil {
+		st := states[t]
+		if st != nil && !a.clock {
+			if err := a.limits(t, st, sums[t]); err != nil {
 				fmt.Fprintf(a.Log, "anarchy core: %s: state unreadable\n", a.label(t))
-			} else {
-				states[t] = st
-				ts.GeneratedAt = st.RefreshedMS
-				ts.Paused = append(ts.Paused, st.paused()...)
+				delete(states, t)
+				st = nil
 			}
+		}
+		switch {
+		case t.Err != nil:
+			ts.Paused = append(ts.Paused, PauseConfig)
+		case st != nil:
+			ts.GeneratedAt = st.RefreshedMS
+			ts.Paused = append(ts.Paused, st.paused()...)
 		}
 		sum.Tenants = append(sum.Tenants, ts)
 	}
@@ -463,6 +493,125 @@ func (a *App) push(ctx context.Context) error {
 	return nil
 }
 
+// loadStates loads the states of the tenants that are on, for a push that
+// changes nothing.
+func (a *App) loadStates(states map[*Tenant]*tenantState) {
+	for _, t := range a.Tenants {
+		if t.Err != nil {
+			continue
+		}
+		if st, err := a.loadState(t); err != nil {
+			fmt.Fprintf(a.Log, "anarchy core: %s: state unreadable\n", a.label(t))
+		} else {
+			states[t] = st
+		}
+	}
+}
+
+// newBudget builds the run's mail budgets (design 3.18) and the states of
+// the tenants that may send. The global budgets count the request files of
+// every tenant directory: also of a tenant that is off or no longer
+// configured. One tenant's broken state must not stop the others (design
+// 3.16): it gets no data push and goes stale; if its request files cannot
+// be read, the global budgets count it as a full day.
+func (a *App) newBudget(states map[*Tenant]*tenantState, sums map[*Tenant]booking.Summary) error {
+	a.budget = booking.NewBudget(a.Limits.ConfirmDay, a.Limits.TotalDay)
+	names, err := core.RequestDirs(a.StateDir)
+	if err != nil {
+		return err
+	}
+	dirs := map[string]bool{}
+	for _, n := range names {
+		dirs[n] = true
+	}
+	for _, t := range a.Tenants {
+		known := dirs[t.Name]
+		delete(dirs, t.Name)
+		if t.Err != nil && !known {
+			continue // no request files (its name may not even be a tenant name)
+		}
+		s, err := a.summarize(t.Name)
+		if err != nil {
+			fmt.Fprintf(a.Log, "anarchy core: %s: state unreadable\n", a.label(t))
+			a.budget.AddGlobal(a.unread(t))
+			continue
+		}
+		var st *tenantState
+		if t.Err == nil {
+			if st, err = a.loadState(t); err != nil {
+				fmt.Fprintf(a.Log, "anarchy core: %s: state unreadable\n", a.label(t))
+			}
+		}
+		if st == nil {
+			a.budget.AddGlobal(s)
+			continue
+		}
+		states[t], sums[t] = st, s
+		a.budget.Add(t.Name, t.Settings.ConfirmMailsDay, t.Settings.MailsDay, s)
+	}
+	for _, n := range names {
+		if !dirs[n] {
+			continue
+		}
+		s, err := a.summarize(n)
+		if err != nil {
+			fmt.Fprintf(a.Log, "anarchy core: %s: state unreadable\n", a.NoMail.Label(n))
+			s = a.unread(nil)
+		}
+		a.budget.AddGlobal(s)
+	}
+	return nil
+}
+
+// unread is what the global budgets count for a tenant whose request
+// files cannot be read: a full day (t is nil for one not configured).
+func (a *App) unread(t *Tenant) booking.Summary {
+	s := booking.Summary{ConfirmMails: a.Limits.UnreadConfirmDay, Mails: a.Limits.UnreadTotalDay}
+	if t != nil && t.Err == nil {
+		s.ConfirmMails = max(s.ConfirmMails, t.Settings.ConfirmMailsDay)
+		s.Mails = max(s.Mails, t.Settings.MailsDay)
+	}
+	return s
+}
+
+func (a *App) summarize(name string) (booking.Summary, error) {
+	store, err := core.OpenStore(a.StateDir, name)
+	if err != nil {
+		return booking.Summary{}, err
+	}
+	return booking.Summarize(store, a.Now())
+}
+
+// limits sets a tenant's pause reasons from the limits (design 3.18):
+// each is set while its cap is reached and cleared on its own when it is
+// not. A newly set reason is an alert.
+func (a *App) limits(t *Tenant, st *tenantState, s booking.Summary) error {
+	rs := a.budget.Reasons(t.Name)
+	free, err := st.Slots.Expand()
+	if err != nil {
+		return err
+	}
+	set := &t.Settings
+	if booking.BookingsCapped(s, len(free), set.BookingSharePercent, set.BookingsPerDay, set.BookingsPerWeek) {
+		rs = append(rs, "bookings_cap")
+	}
+	sort.Strings(rs)
+	was := map[string]bool{}
+	for _, r := range st.Limits {
+		was[r] = true
+	}
+	for _, r := range rs {
+		if !was[r] {
+			fmt.Fprintf(a.Log, "anarchy core: %s: alert %s\n", a.label(t), r)
+		}
+	}
+	if slices.Equal(rs, st.Limits) {
+		return nil
+	}
+	st.Limits = rs
+	return a.saveState(t, st)
+}
+
 // tenantData is one tenant's data push: the slots, the public config and
 // the request IDs that may still get a confirm.
 func (a *App) tenantData(t *Tenant, st *tenantState) (*syncapi.Public, error) {
@@ -498,8 +647,14 @@ func (a *App) keepDays(t *Tenant) int {
 }
 
 // send is the send phase: the tenants in this run's order, each up to its
-// share. A relay that refuses the session ends the phase.
-func (a *App) send(ctx context.Context) error {
+// share. A relay that refuses the session ends the phase. The day's
+// service-wide address counts are written at its end.
+func (a *App) send(ctx context.Context) (err error) {
+	defer func() {
+		if ferr := a.shared.flush(); err == nil {
+			err = ferr
+		}
+	}()
 	var first error
 	for _, t := range a.order {
 		if ctx.Err() != nil {
@@ -517,10 +672,12 @@ func (a *App) send(ctx context.Context) error {
 			reply = t.Book.Sender
 		}
 		o := booking.Outbox{T: t.Book, Notice: t.Settings.NoticeAddress, ReplyTo: reply, BaseURL: a.BaseURL,
-			IDDomain: a.IDDomain, NoMail: a.NoMail, Store: store, Relay: a.Relay, DNS: a.DNS, Now: a.Now}
+			IDDomain: a.IDDomain, NoMail: a.NoMail, Store: store, Relay: a.Relay, DNS: a.DNS, Now: a.Now,
+			Budget: a.budget, Guard: a.shared}
 		rep, err := o.Send(ctx, a.Now().Add(sendShare))
-		if rep.Sent+rep.Unknown+rep.Ended > 0 {
-			fmt.Fprintf(a.Log, "anarchy core: %s: mails sent %d, unknown %d, ended %d\n", a.label(t), rep.Sent, rep.Unknown, rep.Ended)
+		if rep.Sent+rep.Unknown+rep.Ended+rep.Waiting > 0 {
+			fmt.Fprintf(a.Log, "anarchy core: %s: mails sent %d, unknown %d, ended %d (never-mail %d, past %d, address cap %d), over budget %d\n",
+				a.label(t), rep.Sent, rep.Unknown, rep.Ended, rep.NoMail, rep.Past, rep.AddressCap, rep.Waiting)
 		}
 		for _, al := range rep.Alerts {
 			fmt.Fprintf(a.Log, "anarchy core: %s: alert %s\n", a.label(t), al)

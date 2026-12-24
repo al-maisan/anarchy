@@ -40,17 +40,18 @@ func TestExampleFilesystemFits(t *testing.T) {
 	// Every file kind on the state filesystem, at its cap.
 	requests := disk(tenants*defaultStateQuota, maxRequestFile)
 	junk := disk(maxIncoming, syncapi.MaxEntry) + disk(1, maxSeenFile) + disk(1, maxUnusableLog)
-	small := disk(1, maxDayFile) + disk(2, block) + disk(1, MaxRunState) + disk(1, MaxClockState) // intake-day.json; the sync counter and the lock; run.json; clock.json
-	tenantState := disk(tenants, MaxTenantState)                                                  // tenants/<name>/core.json
-	dirs := disk(3+2*tenants, 16<<10)                                                             // root, incoming/, tenants/; per tenant its dir and requests/
-	temp := disk(1, maxSeenFile)                                                                  // one writeAtomic copy in flight, of the largest file
+	small := disk(1, maxDayFile) + disk(2, block) + disk(1, MaxRunState) + disk(1, MaxClockState) + // intake-day.json; the sync counter and the lock; run.json; clock.json
+		disk(1, MaxNoMailList) + disk(1, MaxAddrDay) // nomail.json; addr-day.json
+	tenantState := disk(tenants, MaxTenantState) // tenants/<name>/core.json
+	dirs := disk(3+2*tenants, 16<<10)            // root, incoming/, tenants/; per tenant its dir and requests/
+	temp := disk(1, maxSeenFile)                 // one writeAtomic copy in flight, of the largest file
 	// ext4's own share (journal, inode tables, bitmaps); measured 47 MB
 	// on a 1536 MB image with 40,000 inodes.
 	usable := mb<<20 - (64<<20 + n*256)
 	if need := requests + junk + small + tenantState + dirs + temp; need > usable*8/10 {
 		t.Errorf("space: %d MB needed, %d MB at the 80 %% alert", need>>20, usable*8/10>>20)
 	}
-	if need := int64(tenants*defaultStateQuota+maxIncoming) + 3 + 5 + tenants + 2*tenants + 1; need > n*8/10 {
+	if need := int64(tenants*defaultStateQuota+maxIncoming) + 3 + 7 + tenants + 2*tenants + 1; need > n*8/10 {
 		t.Errorf("inodes: %d needed, %d at the 80 %% alert", need, n*8/10)
 	}
 	if junk > mb<<20/4 {
@@ -71,6 +72,8 @@ func TestEveryStateFileCounted(t *testing.T) {
 		`writeAtomic(dir, "core.json", b)`,               // tenants/<name>/core.json: MaxTenantState
 		`writeAtomic(stateDir, "run.json", b)`,           // MaxRunState
 		`writeAtomic(stateDir, "clock.json", b)`,         // MaxClockState
+		`writeAtomic(stateDir, "nomail.json", b)`,        // MaxNoMailList
+		`writeAtomic(stateDir, "addr-day.json", b)`,      // MaxAddrDay
 		`writeAtomic(m.dir, m.name, m.new)`,              // migrate: replaces a request file, capped like it
 		`writeAtomic(d, m.name, m.old)`,                  // migrate's copies: outside the state filesystem (copyTo)
 		`os.Mkdir(copyTo, 0o700)`,                        // and their directories

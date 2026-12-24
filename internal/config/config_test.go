@@ -260,6 +260,35 @@ func TestKeepEventsRetention(t *testing.T) {
 	}
 }
 
+// The files retention must keep for the limits fit the state quota
+// (design 3.20): bookings_per_week + mails_day at the quota is refused,
+// naming all three, in the tenant file and in the operator defaults; one
+// less passes.
+func TestKeepRuleFitsQuota(t *testing.T) {
+	m, err := ParseMain([]byte(baseMain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, mails := m.Core.StateQuota, m.Defaults.MailsDay
+	if err := checkTenant(t, m, edit(baseTenant, fmt.Sprintf("=>bookings_per_week = %d", q-mails-1)), 1); err != nil {
+		t.Errorf("one below: %v", err)
+	}
+	rule := fmt.Sprintf("bookings_per_week (%d) + mails_day (%d) must be below core.state_quota (%d)", q-mails, mails, q)
+	if err := checkTenant(t, m, edit(baseTenant, fmt.Sprintf("=>bookings_per_week = %d", q-mails)), 1); err == nil || !strings.Contains(err.Error(), rule) {
+		t.Errorf("tenant at the quota: %v", err)
+	}
+	def := func(week int) string {
+		return edit(baseMain, `=>[core]`+"\nstate_quota = 50", fmt.Sprintf("=>[defaults]\nbookings_per_week = %d", week))
+	}
+	_, err = ParseMain([]byte(def(50 - mails)))
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("bookings_per_week (%d) + mails_day (%d) must be below core.state_quota (50)", 50-mails, mails)) {
+		t.Errorf("defaults at the quota: %v", err)
+	}
+	if _, err := ParseMain([]byte(def(49 - mails))); err != nil {
+		t.Errorf("defaults one below: %v", err)
+	}
+}
+
 // The video URL template follows the event writer's URL rule (#76): only
 // printable ASCII, or every booking of the tenant would fail at the event
 // write and stay in booking.

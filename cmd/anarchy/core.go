@@ -128,12 +128,13 @@ func loadCore(state, credDir string) (*coreapp.App, error) {
 		Sync:     sc,
 		Relay: &mail.Relay{Host: m.SMTP.Host, Port: m.SMTP.Port, Implicit: m.SMTP.TLS == "implicit",
 			User: cr.SMTPUser, Password: cr.SMTPPassword, HeloName: m.SMTP.MessageIDDomain},
-		DNS:    &net.Resolver{PreferGo: true},
-		NoMail: nm,
-		Now:    time.Now,
-		NewID:  keys.NewRequestID,
-
+		DNS:      &net.Resolver{PreferGo: true},
+		NoMail:   nm,
+		Now:      time.Now,
+		NewID:    keys.NewRequestID,
 		BadFiles: bad,
+		Limits: coreapp.Limits{ConfirmDay: m.Mail.ConfirmDay, TotalDay: m.Mail.TotalDay, AddressDay: m.Mail.ConfirmsPerAddressDay,
+			UnreadConfirmDay: m.Defaults.ConfirmMailsDay, UnreadTotalDay: m.Defaults.MailsDay},
 	}
 	for _, t := range ts {
 		app.Tenants = append(app.Tenants, coreTenant(m, cr, t))
@@ -181,6 +182,7 @@ func coreTenant(m *config.Main, cr *config.Credentials, ct config.Tenant) *corea
 		VideoTemplate:   s.VideoURLTemplate,
 		Masters:         keys.Masters(cr.Masters),
 		Epoch:           cr.Current,
+		Caps:            booking.Caps{ConfirmsPerAddressDay: s.ConfirmsPerAddressDay, FutureBookingsPerAddress: s.FutureBookingsPerAddress},
 	}
 	return t
 }
