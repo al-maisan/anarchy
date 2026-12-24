@@ -61,7 +61,7 @@ var (
 // fstat on the open file leave no gap for a swap between check and read.
 func readFile(dir, name string) (string, error) {
 	p := filepath.Join(dir, name)
-	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return "", fmt.Errorf("%s: cannot open (missing or a symlink?); run scripts/setup-hooks.sh", p)
 	}

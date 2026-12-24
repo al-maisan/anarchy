@@ -402,18 +402,24 @@ func TestLoadTenants(t *testing.T) {
 	write := func(n, s string) { os.WriteFile(filepath.Join(dir, n), []byte(s), 0o644) }
 	write("anna-k7q2x9.toml", baseTenant)
 	write("bob-a1b2c3.toml", edit(baseTenant, `=>slot_length = "5m"`))
-	write("Bad_Name.toml", baseTenant)
+	// A bad file name is not a tenant (#101), even with good content.
+	for _, n := range []string{"Bad_Name", "Bad", "", "ab", strings.Repeat("a", 31), "a\x1b[31mb", "ann\u0430-k7q2x9"} {
+		write(n+".toml", baseTenant)
+	}
 	write("notes.txt", "ignored")
 	os.Symlink(filepath.Join(dir, "anna-k7q2x9.toml"), filepath.Join(dir, "link-abc123.toml"))
-	ts, err := LoadTenants(dir, m)
+	ts, bad, err := LoadTenants(dir, m)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := []string{".toml", "Bad.toml", "Bad_Name.toml", "a\x1b[31mb.toml", strings.Repeat("a", 31) + ".toml", "ab.toml", "ann\u0430-k7q2x9.toml"}; !slices.Equal(bad, want) {
+		t.Errorf("bad names %q, want %q", bad, want)
 	}
 	got := map[string]bool{}
 	for _, tn := range ts {
 		got[tn.Name] = tn.Err == nil
 	}
-	want := map[string]bool{"anna-k7q2x9": true, "bob-a1b2c3": false, "Bad_Name": false, "link-abc123": false}
+	want := map[string]bool{"anna-k7q2x9": true, "bob-a1b2c3": false, "link-abc123": false}
 	if len(got) != len(want) {
 		t.Fatalf("got %v", got)
 	}
@@ -422,7 +428,7 @@ func TestLoadTenants(t *testing.T) {
 			t.Errorf("%s: ok=%v, want %v", n, got[n], ok)
 		}
 	}
-	if _, err := LoadTenants(filepath.Join(dir, "none"), m); err == nil {
+	if _, _, err := LoadTenants(filepath.Join(dir, "none"), m); err == nil {
 		t.Error("missing directory: no error")
 	}
 }
@@ -436,7 +442,7 @@ func TestTenantsShareNothing(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "aaa-111111.toml"), []byte(edit(baseTenant, `=>move_notice = "1h"`)), 0o644)
 	os.WriteFile(filepath.Join(dir, "bbb-222222.toml"), []byte(baseTenant), 0o644)
-	ts, err := LoadTenants(dir, m)
+	ts, _, err := LoadTenants(dir, m)
 	if err != nil {
 		t.Fatal(err)
 	}

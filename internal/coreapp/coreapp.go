@@ -78,6 +78,11 @@ type App struct {
 	NewID    func() (string, error)
 	Log      io.Writer // counts and tenant labels only
 
+	// BadFiles are the tenant files whose name is not a tenant name: no
+	// page, not in the summary (#101). Untrusted file names: Run logs only
+	// their count; anarchy check prints them escaped.
+	BadFiles []string
+
 	intake *core.Intake
 	order  []*Tenant
 	pushed map[string]bool // tenants whose data the api holds as of this run's push
@@ -88,6 +93,9 @@ type App struct {
 func (a *App) Run(ctx context.Context) (core.Report, error) {
 	if a.Quota < 1 || a.Retain.Requests <= 0 || a.Retain.Unconfirmed <= 0 {
 		return core.Report{}, errors.New("state quota and retention times must be set")
+	}
+	if n := len(a.BadFiles); n > 0 {
+		fmt.Fprintf(a.Log, "anarchy core: tenant files with a bad name: %d, no page (see anarchy check)\n", n)
 	}
 	ok, err := core.CheckClock(a.StateDir, a.Now())
 	if err != nil {

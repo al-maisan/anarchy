@@ -99,6 +99,34 @@ func TestCheckSettings(t *testing.T) {
 	}
 }
 
+// A tenant file with a bad name fails check, named quoted and in ASCII
+// only (an untrusted file name must not reach the terminal raw); the good
+// tenant is still probed (#101).
+func TestCheckBadTenantFile(t *testing.T) {
+	f := &probetest.Fake{}
+	etc, _ := checkEnv(t, f)
+	for _, n := range []string{"Bad", "x\x1b[2J\u202e\xff\u0430"} {
+		if err := os.WriteFile(filepath.Join(etc, "tenants", n+".toml"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := run([]string{"check"}, &out, &errb); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	e := errb.String()
+	if !strings.Contains(e, `tenant file "Bad.toml": file name is not a tenant name`) ||
+		!strings.Contains(e, `tenant file "x\x1b[2J\u202e\xff\u0430.toml": file name is not a tenant name`) ||
+		!strings.Contains(e, "2 of 3 tenants failed") || !strings.Contains(out.String(), "tenant anna-k7q2x9: ok") {
+		t.Errorf("stdout %q, stderr %q", out.String(), e)
+	}
+	for _, r := range e {
+		if r != '\n' && (r < 0x20 || r > 0x7e) {
+			t.Errorf("stderr holds %U", r)
+		}
+	}
+}
+
 func TestCheckUsage(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"check", "x"}, &out, &errb); code != exitUsage || !strings.Contains(errb.String(), "usage: anarchy check") {

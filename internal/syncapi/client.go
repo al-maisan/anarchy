@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -40,12 +41,30 @@ type Counter struct {
 // NewCounter keeps the counter in the file at path.
 func NewCounter(path string) *Counter { return &Counter{path: path, now: time.Now} }
 
+// readCounter reads the counter file: a regular file, not a symlink, never
+// waited on (a FIFO is refused), at most 32 bytes.
+func readCounter(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, errors.New("sync counter file: not a regular file")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 33))
+	if err == nil && len(b) > 32 {
+		err = errors.New("sync counter file: too large")
+	}
+	return b, err
+}
+
 // Next returns the next counter value after writing it to disk.
 func (c *Counter) Next() (uint64, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var last uint64
-	switch b, err := os.ReadFile(c.path); {
+	switch b, err := readCounter(c.path); {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
 		return 0, err
@@ -57,10 +76,15 @@ func (c *Counter) Next() (uint64, error) {
 		last = n
 	}
 	next := max(last+1, uint64(c.now().UnixMilli()))
+	// A fresh temp file: whatever sits at its name (a crash's leftover, a
+	// symlink) is removed, not followed, and O_EXCL creates a new one.
 	tmp := c.path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, fmt.Errorf("sync counter: %w", err)
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("sync counter: %w", err)
 	}
 	_, err = f.WriteString(strconv.FormatUint(next, 10) + "\n")
 	if err == nil {

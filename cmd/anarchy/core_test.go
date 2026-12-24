@@ -6,13 +6,16 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/al-maisan/anarchy/internal/buildinfo"
 	"github.com/al-maisan/anarchy/internal/config"
 	"github.com/al-maisan/anarchy/internal/core"
+	"github.com/al-maisan/anarchy/internal/syncapi"
 )
 
 // coreEnv makes an /etc/anarchy, a credentials directory and a state
@@ -113,6 +116,12 @@ func TestCoreRefuses(t *testing.T) {
 				os.WriteFile(filepath.Join(etc, "tenants", fmt.Sprintf("t-%06d.toml", i)), nil, 0o600)
 			}
 		}, "at most 100"},
+		"101 with a bad name": {func(etc, _ string) {
+			for i := 0; i < 99; i++ {
+				os.WriteFile(filepath.Join(etc, "tenants", fmt.Sprintf("t-%06d.toml", i)), nil, 0o600)
+			}
+			os.WriteFile(filepath.Join(etc, "tenants", "Bad.toml"), nil, 0o600)
+		}, "tenant files: 101, at most 100"},
 		"unknown cred": {func(_, creds string) { os.WriteFile(filepath.Join(creds, "x"), []byte("1"), 0o600) }, "unknown file"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -152,9 +161,9 @@ func TestCoreTenant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts, err := config.LoadTenants(filepath.Join(etc, "tenants"), m)
-	if err != nil || len(ts) != 1 || ts[0].Err != nil {
-		t.Fatalf("tenants %v %v", ts, err)
+	ts, bad, err := config.LoadTenants(filepath.Join(etc, "tenants"), m)
+	if err != nil || len(ts) != 1 || ts[0].Err != nil || len(bad) != 0 {
+		t.Fatalf("tenants %v %v %v", ts, bad, err)
 	}
 	good := coreTenant(m, cr, ts[0])
 	if good.Err != nil || good.Book.Busy != "anna-k7q2x9/calendar" || good.Book.Bookings != "anna-k7q2x9/bookings" ||
@@ -168,6 +177,46 @@ func TestCoreTenant(t *testing.T) {
 	ts[0].Err = errors.New("bad file")
 	if bad := coreTenant(m, cr, ts[0]); bad.Err == nil || bad.Cal != nil {
 		t.Error("a broken tenant file got a calendar")
+	}
+}
+
+// A tenant file with a bad name next to a good tenant (#101): the summary
+// push works, the good tenant is served, the bad name is in no summary,
+// and the log has a count but never the untrusted name.
+func TestCoreBadTenantFile(t *testing.T) {
+	etc, _, _ := coreEnv(t)
+	api := syncapi.NewStore()
+	srv, err := syncapi.NewServer([]byte(strings.Repeat("k", 32)), api, buildinfo.Info{Version: "v1", Commit: "abc"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	edit(t, filepath.Join(etc, "anarchy.toml"), `address = "127.0.0.1:1"`, `address = "`+strings.TrimPrefix(ts.URL, "http://")+`"`)
+	tenant, err := os.ReadFile(filepath.Join(etc, "tenants", "anna-k7q2x9.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"Bad", "bad\x1b[2Jname"} {
+		if err := os.WriteFile(filepath.Join(etc, "tenants", n+".toml"), tenant, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out, errb bytes.Buffer
+	if code := runCore(nil, &out, &errb); code != exitOK || !strings.Contains(out.String(), "push ok") {
+		t.Fatalf("code %d, out %q, err %q", code, out.String(), errb.String())
+	}
+	if st, pub, ok := api.Tenant("anna-k7q2x9"); !ok || pub == nil || len(st.Paused) != 0 {
+		t.Errorf("good tenant not served: %+v %v %v", st, pub, ok)
+	}
+	for _, n := range []string{"Bad", "bad\x1b[2Jname"} {
+		if _, _, ok := api.Tenant(n); ok {
+			t.Errorf("%q is in the summary", n)
+		}
+	}
+	if strings.Count(out.String(), "tenant files with a bad name: 2, no page") != 1 || strings.Contains(out.String(), "Bad") ||
+		strings.Contains(out.String(), "\x1b") {
+		t.Errorf("log %q", out.String())
 	}
 }
 

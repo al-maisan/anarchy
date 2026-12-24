@@ -100,12 +100,14 @@ func loadCore(state, credDir string) (*coreapp.App, error) {
 	if err != nil {
 		return nil, err
 	}
-	ts, err := config.LoadTenants(filepath.Join(etcDir, "tenants"), m)
+	ts, bad, err := config.LoadTenants(filepath.Join(etcDir, "tenants"), m)
 	if err != nil {
 		return nil, err
 	}
-	if len(ts) > syncapi.MaxTenants { // the summary could never be pushed: no page and no mail would work
-		return nil, fmt.Errorf("tenant files: %d, at most %d", len(ts), syncapi.MaxTenants)
+	// The summary could never be pushed: no page and no mail would work. Bad
+	// file names count too (stricter), though they are not in the summary.
+	if len(ts)+len(bad) > syncapi.MaxTenants {
+		return nil, fmt.Errorf("tenant files: %d, at most %d", len(ts)+len(bad), syncapi.MaxTenants)
 	}
 	nm, err := keys.NewNoMail(cr.NoMail)
 	if err != nil {
@@ -130,6 +132,8 @@ func loadCore(state, credDir string) (*coreapp.App, error) {
 		NoMail: nm,
 		Now:    time.Now,
 		NewID:  keys.NewRequestID,
+
+		BadFiles: bad,
 	}
 	for _, t := range ts {
 		app.Tenants = append(app.Tenants, coreTenant(m, cr, t))

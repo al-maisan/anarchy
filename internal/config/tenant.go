@@ -320,9 +320,9 @@ func (s *Settings) check(m *Main, tenants int) error {
 	return nil
 }
 
-// Tenant is one tenant file after loading. Err is set when the file does not
-// fit; that tenant's page is then off (paused with reason config) while the
-// others run.
+// Tenant is one tenant file after loading; Name is always a tenant name.
+// Err is set when the file does not fit; that tenant's page is then off
+// (paused with reason config) while the others run.
 type Tenant struct {
 	Name     string
 	Settings Settings
@@ -332,11 +332,14 @@ type Tenant struct {
 var nameRe = regexp.MustCompile(`^[a-z0-9-]{3,30}$`)
 
 // LoadTenants reads every <name>.toml in dir. Only an unreadable directory
-// is an error; a broken file sets that tenant's Err.
-func LoadTenants(dir string, m *Main) ([]Tenant, error) {
+// is an error; a broken file sets that tenant's Err. A file whose name is
+// not a tenant name has no page: it is not read and comes back only in
+// badNames (the file names, untrusted: print them escaped, never log them).
+// The quarter rule counts it as a tenant (the stricter choice).
+func LoadTenants(dir string, m *Main) (ts []Tenant, badNames []string, err error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, fmt.Errorf("tenant files: %w", err)
+		return nil, nil, fmt.Errorf("tenant files: %w", err)
 	}
 	var names []string
 	for _, e := range entries {
@@ -344,12 +347,14 @@ func LoadTenants(dir string, m *Main) ([]Tenant, error) {
 			names = append(names, n)
 		}
 	}
-	out := make([]Tenant, 0, len(names))
+	ts = make([]Tenant, 0, len(names))
 	for _, n := range names {
+		if !nameRe.MatchString(n) {
+			badNames = append(badNames, n+".toml")
+			continue
+		}
 		t := Tenant{Name: n, Settings: m.Defaults.ForTenant()}
 		switch b, err := readFile(filepath.Join(dir, n+".toml")); {
-		case !nameRe.MatchString(n):
-			t.Err = errors.New("file name is not a tenant name")
 		case err != nil:
 			t.Err = err
 		default:
@@ -359,7 +364,7 @@ func LoadTenants(dir string, m *Main) ([]Tenant, error) {
 				t.Err = err
 			}
 		}
-		out = append(out, t)
+		ts = append(ts, t)
 	}
-	return out, nil
+	return ts, badNames, nil
 }

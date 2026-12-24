@@ -77,8 +77,12 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "anarchy check: tenant %s: ok\n", t.Name)
 	}
+	for _, n := range app.BadFiles { // untrusted file names: quoted, ASCII only
+		bad++
+		fmt.Fprintf(stderr, "anarchy check: tenant file %+q: file name is not a tenant name\n", n)
+	}
 	if bad > 0 {
-		return fail(fmt.Errorf("%d of %d tenants failed", bad, len(app.Tenants)))
+		return fail(fmt.Errorf("%d of %d tenants failed", bad, len(app.Tenants)+len(app.BadFiles)))
 	}
 	fmt.Fprintf(stdout, "anarchy check: ok (%d tenants)\n", len(app.Tenants))
 	return exitOK

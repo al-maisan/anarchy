@@ -5,6 +5,7 @@ package api
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"strconv"
@@ -57,14 +58,16 @@ func Listeners(getenv func(string) string) (public, sync net.Listener, err error
 // systemd credential directory: exactly 32 bytes, not a symlink. The api
 // reads no config file and no other credential (design 2, 3.4).
 func ReadSyncKey(dir string) ([]byte, error) {
-	f, err := os.OpenFile(dir+"/sync.key", os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := os.OpenFile(dir+"/sync.key", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, fmt.Errorf("sync.key: %w", err)
 	}
 	defer f.Close()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, errors.New("sync.key: want a regular file of exactly 32 bytes")
+	}
 	b := make([]byte, 33)
-	n, _ := f.Read(b)
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || n != 32 {
+	if n, _ := io.ReadFull(f, b); n != 32 {
 		return nil, errors.New("sync.key: want a regular file of exactly 32 bytes")
 	}
 	return b[:32], nil
