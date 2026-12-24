@@ -107,6 +107,18 @@ jobs:
           key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: go-${{ runner.os }}-
       - run: make fuzz SHARD=${{ matrix.shard }} SHARDS=4
+      # A failing target leaves its input as a new file under testdata/fuzz/;
+      # print each such regular file (never a symlink) base64-encoded, so it
+      # outlives the runner. To reproduce, decode it into the same path and
+      # run `go test` there.
+      - if: failure()
+        run: |
+          git ls-files -z --others --exclude-standard -- '*/testdata/fuzz/*' |
+            while IFS= read -r -d '' f; do
+              [ -f "$f" ] && [ ! -L "$f" ] || continue
+              printf 'failing input %s (base64):\n' "$f"
+              base64 -- "$f"
+            done
 
   # Two builds of HEAD must be byte-identical; no cache, so the modules are
   # downloaded fresh and checked against go.sum.
