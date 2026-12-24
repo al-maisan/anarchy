@@ -336,6 +336,9 @@ type Tenant struct {
 
 var nameRe = regexp.MustCompile(`^[a-z0-9-]{3,30}$`)
 
+// ValidTenantName reports whether n is a tenant name (design 3.16).
+func ValidTenantName(n string) bool { return nameRe.MatchString(n) }
+
 // LoadTenants reads every <name>.toml in dir. Only an unreadable directory
 // is an error; a broken file sets that tenant's Err. A file whose name is
 // not a tenant name has no page: it is not read and comes back only in

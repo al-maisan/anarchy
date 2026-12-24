@@ -29,7 +29,8 @@ byte-identical), `make secrets` (gitleaks over the git history), `make examples`
 (the deployment examples), `make radicale` (integration tests against a
 throwaway Radicale 3.5.3 with the shipped rights file; needs python3 and
 network; in CI, `CLI_SANDBOX=1` then installs the examples on the runner
-and runs `anarchyctl check` as root under the full sandbox), `make go-version`
+and runs `anarchyctl check` and `tenant pause` / `resume` as root under the
+full sandbox), `make go-version`
 (fails when a newer Go patch release of the pinned toolchain is out; CI
 runs it daily).
 

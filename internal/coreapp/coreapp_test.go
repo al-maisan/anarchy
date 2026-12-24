@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
@@ -784,6 +785,87 @@ func TestGonePass(t *testing.T) {
 	for _, id := range three {
 		if r, _ := mustStore(t, g).Load(id); r.State != booking.Booked {
 			t.Errorf("after the clear %s: %s", id, r.State)
+		}
+	}
+}
+
+// The operator's pause (anarchy tenant pause): the next push says manual,
+// the slots stay on the page, a new booking is dropped; it keeps the rest
+// of the state, holds through a clock pause and clears on resume.
+func TestManualPause(t *testing.T) {
+	g := newRig(t)
+	g.run(t)
+	p := filepath.Join(g.app.StateDir, "tenants", anna, "core.json")
+	before, _ := os.ReadFile(p)
+	if ch, err := g.app.SetManual(anna, true); !ch || err != nil {
+		t.Fatalf("pause: %v %v", ch, err)
+	}
+	var was, now map[string]any
+	after, _ := os.ReadFile(p)
+	json.Unmarshal(before, &was)
+	json.Unmarshal(after, &now)
+	if now["manual"] != true || len(now) != len(was)+1 {
+		t.Errorf("state before %s, after %s", before, after)
+	}
+	for k, v := range was {
+		if fmt.Sprint(now[k]) != fmt.Sprint(v) {
+			t.Errorf("%s changed: %v → %v", k, v, now[k])
+		}
+	}
+	if ch, err := g.app.SetManual(anna, true); ch || err != nil {
+		t.Errorf("pause twice: %v %v", ch, err)
+	}
+	_, enc, _ := g.data(t)
+	ids, _ := enc.Expand()
+	nonce, _ := syncapi.NewNonce()
+	if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeBook, Tenant: anna, Nonce: nonce, ID: "0f8fad5b-d9cb-469f-a165-70867728950e",
+		Slot: ids[len(ids)/2], Name: "Guest", Email: "guest@example.net"}); err != nil {
+		t.Fatal(err)
+	}
+	g.now = g.now.Add(time.Minute)
+	g.run(t)
+	st, enc, _ := g.data(t)
+	if strings.Join(st.Paused, ",") != PauseManual || len(enc.Runs) == 0 {
+		t.Errorf("paused: %+v %+v", st, enc)
+	}
+	if len(g.relay.mails) != 0 {
+		t.Error("a booking went through the manual pause")
+	}
+	if bst, _, _ := g.api.Tenant("bob-a1b2c3"); strings.Join(bst.Paused, ",") != PauseConfig {
+		t.Errorf("the other tenant: %+v", bst)
+	}
+	// A slot refresh rewrites the refresh's own pause reason; the manual one stays.
+	g.now = g.now.Add(g.app.Refresh)
+	g.run(t)
+	if st, _, _ := g.data(t); st.GeneratedAt != g.now.UnixMilli() || strings.Join(st.Paused, ",") != PauseManual {
+		t.Errorf("after a slot refresh: %+v", st)
+	}
+
+	core.CheckClock(g.app.StateDir, g.now.Add(-4*24*time.Hour)) // a clock step
+	g.now = g.now.Add(time.Minute)
+	if _, err := g.app.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if st, _, _ := g.data(t); strings.Join(st.Paused, ",") != PauseClock+","+PauseManual {
+		t.Errorf("clock run: %+v", st)
+	}
+	core.AcceptClock(g.app.StateDir, g.now)
+
+	if ch, err := g.app.SetManual(anna, false); !ch || err != nil {
+		t.Fatalf("resume: %v %v", ch, err)
+	}
+	if ch, err := g.app.SetManual(anna, false); ch || err != nil {
+		t.Errorf("resume twice: %v %v", ch, err)
+	}
+	g.now = g.now.Add(time.Minute)
+	g.run(t)
+	if st, _, _ := g.data(t); len(st.Paused) != 0 {
+		t.Errorf("resumed: %+v", st)
+	}
+	for _, c := range []struct{ name, want string }{{"zora-x1y2z3", "not a configured tenant"}, {"bob-a1b2c3", "its settings do not load"},
+		{"../" + anna, "not a configured tenant"}, {"", "not a configured tenant"}} {
+		if ch, err := g.app.SetManual(c.name, true); ch || err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: %v %v", c.name, ch, err)
 		}
 	}
 }

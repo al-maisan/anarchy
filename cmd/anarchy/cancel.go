@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/al-maisan/anarchy/internal/booking"
@@ -30,10 +29,6 @@ func runCancel(args []string, stdout, stderr io.Writer) int {
 	}
 	id := args[1]
 	return withLock("cancel", stderr, func(state string) error {
-		creds := os.Getenv("CREDENTIALS_DIRECTORY")
-		if !filepath.IsAbs(creds) {
-			return errors.New("CREDENTIALS_DIRECTORY must be an absolute path")
-		}
 		now := time.Now()
 		switch ok, err := core.ClockOK(state, now); {
 		case err != nil:
@@ -41,9 +36,9 @@ func runCancel(args []string, stdout, stderr io.Writer) int {
 		case !ok:
 			return errors.New("core is paused for a clock step: check the clock, then `anarchyctl resume --accept-clock`")
 		}
-		app, err := loadCore(state, creds)
+		app, err := cliCore(state)
 		if err != nil {
-			return fmt.Errorf("settings: %w", err)
+			return err
 		}
 		t, store, err := findRequest(state, app.Tenants, id)
 		if err != nil {

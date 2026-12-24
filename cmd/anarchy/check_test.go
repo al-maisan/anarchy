@@ -195,7 +195,8 @@ func TestRootRefused(t *testing.T) {
 	old := geteuid
 	geteuid = func() int { return 0 }
 	t.Cleanup(func() { geteuid = old })
-	for _, args := range [][]string{{"check"}, {"core"}, {"api"}, {"check", "x"}, {"resume", "--accept-clock"}, {"cancel", "--request", "00000000-0000-4000-8000-000000000001"}} {
+	for _, args := range [][]string{{"check"}, {"core"}, {"api"}, {"check", "x"}, {"resume", "--accept-clock"}, {"cancel", "--request", "00000000-0000-4000-8000-000000000001"},
+		{"tenant", "pause", "anna-k7q2x9"}, {"tenant", "resume", "anna-k7q2x9"}} {
 		var out, errb bytes.Buffer
 		if code := run(args, &out, &errb); code != exitRoot || !strings.Contains(errb.String(), "refusing to run as root; use anarchyctl") {
 			t.Errorf("%v: exit %d, stderr %q", args, code, errb.String())

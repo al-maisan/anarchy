@@ -39,10 +39,13 @@ const sendShare = 5 * time.Second
 // clock: core saw a clock step (design 3.13), every page is off until
 // `anarchy resume --accept-clock`. quota: the tenant's request files reached
 // the state quota (design 3.16), new requests stop, the rest goes on.
+// manual: the operator's `anarchy tenant pause`, new bookings off until
+// `anarchy tenant resume`.
 const (
 	PauseConfig = "config"
 	PauseClock  = "clock"
 	PauseQuota  = "quota"
+	PauseManual = "manual"
 )
 
 // Limits are the global numbers of design 3.18 and 3.20.
@@ -203,6 +206,7 @@ type tenantState struct {
 	Pause       string          `json:"pause,omitempty"`
 	Quota       bool            `json:"quota,omitempty"`     // the request files reached the state quota
 	GoneMass    bool            `json:"gone_mass,omitempty"` // a gone pass found too many (design 3.13); kept until accepted (#35)
+	Manual      bool            `json:"manual,omitempty"`    // the operator's pause (anarchy tenant pause)
 	Pushed      string          `json:"pushed,omitempty"`
 	Limits      []string        `json:"limits,omitempty"` // pause reasons from the limits, as of the last push
 }
@@ -214,7 +218,7 @@ func (st *tenantState) paused() []string {
 	for _, p := range []struct {
 		on     bool
 		reason string
-	}{{st.Pause != "", st.Pause}, {st.Quota, PauseQuota}, {st.GoneMass, booking.PauseGoneMass}} {
+	}{{st.Pause != "", st.Pause}, {st.Quota, PauseQuota}, {st.GoneMass, booking.PauseGoneMass}, {st.Manual, PauseManual}} {
 		if p.on {
 			ps = append(ps, p.reason)
 		}
@@ -241,6 +245,26 @@ func (a *App) loadState(t *Tenant) (*tenantState, error) {
 		return nil, fmt.Errorf("%s: core.json holds bad slots", a.label(t))
 	}
 	return st, nil
+}
+
+// SetManual sets (on) or clears the operator's pause of a configured
+// tenant whose settings load; the caller holds core's lock. It reports
+// whether the state changed; the next run's push tells the api.
+func (a *App) SetManual(name string, on bool) (bool, error) {
+	i := slices.IndexFunc(a.Tenants, func(t *Tenant) bool { return t.Name == name })
+	if i < 0 {
+		return false, errors.New("not a configured tenant")
+	}
+	t := a.Tenants[i]
+	if t.Err != nil {
+		return false, fmt.Errorf("its settings do not load, fix them first: %w", t.Err)
+	}
+	st, err := a.loadState(t)
+	if err != nil || st.Manual == on {
+		return false, err
+	}
+	st.Manual = on
+	return true, a.saveState(t, st)
 }
 
 func (a *App) saveState(t *Tenant, st *tenantState) error {

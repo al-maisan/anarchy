@@ -335,10 +335,10 @@ func TestLimitsSaveFails(t *testing.T) {
 
 // One list of pause reasons: every source once, sorted.
 func TestPausedOneList(t *testing.T) {
-	st := &tenantState{Pause: "no_expand", Quota: true, GoneMass: true,
+	st := &tenantState{Pause: "no_expand", Quota: true, GoneMass: true, Manual: true,
 		Limits: []string{"mail_total", "bookings_cap", "confirm_budget", "mail_global_confirm", "mail_global_total"}}
 	got := strings.Join(st.paused(), ",")
-	if got != "bookings_cap,confirm_budget,gone_mass,mail_global_confirm,mail_global_total,mail_total,no_expand,quota" {
+	if got != "bookings_cap,confirm_budget,gone_mass,mail_global_confirm,mail_global_total,mail_total,manual,no_expand,quota" {
 		t.Errorf("paused %s", got)
 	}
 	if p := (&tenantState{}).paused(); len(p) != 0 {

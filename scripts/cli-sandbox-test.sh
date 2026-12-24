@@ -7,7 +7,8 @@
 # tenant) and runs `anarchyctl check` as root against the Radicale of
 # scripts/radicale-test.sh, which calls this with ANARCHY_RADICALE_URL and
 # ANARCHY_RADICALE_PASSWORD set. Checks: check passes and leaves nothing in
-# the bookings collection; nothing in the state is root's; the binary run
+# the bookings collection; tenant pause and resume set and clear the
+# manual pause; nothing in the state is root's; the binary run
 # directly as root refuses and writes nothing; check fails closed without
 # the nft table (so the drop-in is in force); anarchyctl refuses a
 # non-root caller.
@@ -101,6 +102,16 @@ echo "cli-sandbox-test: check passed twice under the sandbox"
 [ "$(dav "$svc" PROPFIND "$tenant/bookings/" -H 'Depth: 1')" = 207 ] || fail "PROPFIND bookings"
 n=$(grep -o '<[A-Za-z]*:*response>' "$out" | wc -l)
 [ "$n" -eq 1 ] || fail "bookings holds $n entries after check, want only the collection"
+
+# tenant pause and resume, as root through anarchyctl: core.json is
+# anarchy-core's (checked below) and holds the manual pause until resume.
+cj=/var/lib/anarchy/tenants/$tenant/core.json
+log=$(sudo /usr/local/sbin/anarchyctl tenant pause "$tenant" 2>&1) || fail "tenant pause: $log"
+printf '%s\n' "$log" | grep -qF "tenant $tenant: paused (manual)" || fail "tenant pause: $log"
+sudo grep -qF '"manual":true' "$cj" || fail "tenant pause: core.json holds no manual pause"
+log=$(sudo /usr/local/sbin/anarchyctl tenant resume "$tenant" 2>&1) || fail "tenant resume: $log"
+printf '%s\n' "$log" | grep -qF "tenant $tenant: manual pause cleared" || fail "tenant resume: $log"
+if sudo grep -qF '"manual"' "$cj"; then fail "tenant resume: core.json still holds the pause"; fi
 [ -z "$(sudo find /var/lib/anarchy ! -user anarchy-core)" ] || fail "a file in the state is not anarchy-core's"
 sudo find /var/lib/anarchy -user anarchy-core -name lock | grep -q . || fail "check took no lock in the state"
 
