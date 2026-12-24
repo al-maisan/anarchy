@@ -8,8 +8,8 @@
 public_base_url = "https://book.example.org"
 public_host = "book.example.org"            # must be the host of public_base_url
 # source_url = "https://git.example.org/anarchy"  # required for modified builds
-trusted_proxy = false                        # true: per-IP limits, needs client_ip_header
-# client_ip_header = "X-Real-IP"
+trusted_proxy = false                        # reserved for per-IP limits, not built yet (#27): true is refused
+# client_ip_header: reserved for trusted_proxy (#27); any value is refused
 video_hosts = ["meet.example.org"]           # hosts allowed in video_url_template
 
 [radicale]

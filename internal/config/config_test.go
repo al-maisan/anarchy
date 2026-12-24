@@ -53,6 +53,27 @@ func edit(base string, edits ...string) string {
 	return base
 }
 
+// Per-IP limits are not built yet (#27): trusted_proxy and client_ip_header
+// are refused in every form that would turn them on; false and unset load.
+func TestTrustedProxyRefused(t *testing.T) {
+	for _, ok := range []string{"=>trusted_proxy = false", `=>client_ip_header = ""`} {
+		if _, err := ParseMain([]byte(edit(baseMain, ok))); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for e, want := range map[string]string{
+		`=>trusted_proxy = true`: "trusted_proxy: per-IP limits are not built yet (#27)",
+		`=>trusted_proxy = true` + "\n" + `client_ip_header = "X-Real-IP"`:  "trusted_proxy: per-IP limits are not built yet (#27)",
+		`=>client_ip_header = "X-Real-IP"`:                                  "client_ip_header: only for trusted_proxy, not built yet (#27)",
+		`=>trusted_proxy = false` + "\n" + `client_ip_header = "X-Real-IP"`: "client_ip_header: only for trusted_proxy, not built yet (#27)",
+		`=>client_ip_header = " "`:                                          "client_ip_header: only for trusted_proxy, not built yet (#27)",
+	} {
+		if _, err := ParseMain([]byte(edit(baseMain, e))); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: got %v, want %q", e, err, want)
+		}
+	}
+}
+
 func TestParseMain(t *testing.T) {
 	m, err := ParseMain([]byte(baseMain))
 	if err != nil {
@@ -66,7 +87,6 @@ func TestParseMain(t *testing.T) {
 		`url = "http://127.0.0.1:5232"=>url = "http://localhost:5232"`,
 		`url = "http://127.0.0.1:5232"=>url = "http://[::1]:5232"`,
 		`tls = "implicit"=>tls = "starttls"`,
-		`=>trusted_proxy = true` + "\n" + `client_ip_header = "X-Real-IP"`,
 		`public_host = "book.example.org"=>public_host = "book.example.org"` + "\n" + `source_url = "https://git.example.org/anarchy"`,
 	} {
 		if _, err := ParseMain([]byte(edit(baseMain, ok))); err != nil {
@@ -82,9 +102,6 @@ func TestParseMain(t *testing.T) {
 		"base url port":          `https://book.example.org"=>https://book.example.org:8443"`,
 		"public host other":      `public_host = "book.example.org"=>public_host = "x.example.org"`,
 		"source url http":        `=>source_url = "http://git.example.org"`,
-		"proxy without header":   `=>trusted_proxy = true`,
-		"header without proxy":   `=>client_ip_header = "X-Real-IP"`,
-		"bad header name":        `=>trusted_proxy = true` + "\n" + `client_ip_header = "X Real"`,
 		"bad video host":         `video_hosts = ["meet.example.org"]=>video_hosts = ["Meet"]`,
 		"caldav http remote":     `url = "http://127.0.0.1:5232"=>url = "http://cal.example.org"`,
 		"caldav user info":       `url = "http://127.0.0.1:5232"=>url = "https://u:p@cal.example.org"`,

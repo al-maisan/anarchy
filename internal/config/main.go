@@ -247,8 +247,6 @@ func isLoopback(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-var headerName = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
-
 func (m *Main) check() error {
 	const day = 24 * time.Hour
 	u, err := httpsURL("public_base_url", m.PublicBaseURL)
@@ -269,11 +267,13 @@ func (m *Main) check() error {
 			return err
 		}
 	}
-	if m.TrustedProxy != (m.ClientIPHeader != "") {
-		return errors.New("client_ip_header: set it exactly when trusted_proxy is true")
+	// Per-IP limits are not built yet (#27): a setting that would turn them
+	// on is refused, so no config claims a protection that is not there.
+	if m.TrustedProxy {
+		return errors.New("trusted_proxy: per-IP limits are not built yet (#27); leave it false")
 	}
-	if m.ClientIPHeader != "" && !headerName.MatchString(m.ClientIPHeader) {
-		return errors.New("client_ip_header: not a header name")
+	if m.ClientIPHeader != "" {
+		return errors.New("client_ip_header: only for trusted_proxy, not built yet (#27); leave it unset")
 	}
 	for _, h := range m.VideoHosts {
 		if err := fields.Hostname(h); err != nil {
