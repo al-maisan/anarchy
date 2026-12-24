@@ -472,7 +472,7 @@ One place that lists the standard defences for the public API; most are already 
 | Alerts | Tenant-caused alerts: at most 3 sent per tenant per day and 20 in all; the rest is counted in the daily summary. Pause and hold alerts are outside these caps, at most 2 per tenant per day. The alert count never pauses a page | Guests cannot flood the operator's phone or switch a page off |
 | Names in status and alerts | Opaque label, 3.14 | `status.json` is world-readable; alerts pass a chat service |
 | Privacy note | Required field per tenant with a built-in default text | Honest by default |
-| `/` on the host | A neutral static page, `noindex`, no list of pages | |
+| `/` on the host | 404 with `X-Robots-Tag: noindex, nofollow` and the proxy's security headers (the Caddy example and its test assert it); no page, no list of pages | Shows nothing a scan could use; nothing to keep up to date |
 
 CLI: `tenant add / show / set / pause / resume / export / delete / reset-password / reissue-service`, `cancel --tenant | --request | --address` (`--address` runs over all tenants and matches the normalised address; with `--no-guest-mail`), `cancel --tenant <name> --all-future --created-after <time>` (bulk clean-up), `check`, `warm [--tenant]`, `migrate`, `status`, `summary`, `resume --accept-clock`, `keys add / retire / replace-all`, `rebuild --tenant`, `restore-events --tenant`, `gone --apply --tenant`, `nomail --remove <address>`. `tenant show` warns about other calendars in the home. `tenant export` writes into a root-only directory, one file per call named by tenant and time, never overwritten; it holds guest data, so `anarchyctl status` lists exports older than 30 days for the operator to delete.
 
