@@ -57,7 +57,7 @@ func hashOf(t *testing.T, e *Entry) string {
 }
 
 func summary(names ...string) *Public {
-	p := &Public{Kind: "summary", CoreTime: 1_800_000_000_000}
+	p := &Public{Kind: "summary", CoreTime: 1_800_000_000_000, Host: "book.example.org"}
 	for _, n := range names {
 		p.Tenants = append(p.Tenants, TenantState{Name: n, GeneratedAt: 1})
 	}
@@ -377,13 +377,18 @@ func TestPushChecks(t *testing.T) {
 		"bad tenant name":   summary("Bad"),
 		"duplicate tenant":  summary("anna-k7q2x9", "anna-k7q2x9"),
 		"no core time":      {Kind: "summary"},
-		"bad pause reason":  {Kind: "summary", CoreTime: 1, Tenants: []TenantState{{Name: "anna-k7q2x9", Paused: []string{"x y"}}}},
+		"bad pause reason":  {Kind: "summary", CoreTime: 1, Host: "book.example.org", Tenants: []TenantState{{Name: "anna-k7q2x9", Paused: []string{"x y"}}}},
 		"data not object":   {Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`[1]`), Limits: json.RawMessage(`{}`)},
 		"data too large":    {Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{"a":"` + strings.Repeat("x", MaxPublic) + `"}`), Limits: json.RawMessage(`{}`)},
 		"too many ids":      {Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: json.RawMessage(`{}`), KnownIDs: ids},
 		"bad id":            {Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: json.RawMessage(`{}`), KnownIDs: []string{"x"}},
 		"tenant with time":  {Kind: "tenant", CoreTime: 1, Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: json.RawMessage(`{}`)},
-		"summary with data": {Kind: "summary", CoreTime: 1, Data: json.RawMessage(`{}`)},
+		"summary with data": {Kind: "summary", CoreTime: 1, Host: "book.example.org", Data: json.RawMessage(`{}`)},
+		"summary no host":   {Kind: "summary", CoreTime: 1},
+		"host with port":    {Kind: "summary", CoreTime: 1, Host: "book.example.org:443"},
+		"host an address":   {Kind: "summary", CoreTime: 1, Host: "192.0.2.1"},
+		"host upper case":   {Kind: "summary", CoreTime: 1, Host: "Book.example.org"},
+		"tenant with host":  {Kind: "tenant", Host: "book.example.org", Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: json.RawMessage(`{}`)},
 	} {
 		if err := c.Push(ctx, p); err == nil {
 			t.Errorf("%s: pushed", name)
@@ -502,5 +507,32 @@ func TestSummaryReplyRefused(t *testing.T) {
 	}
 	if got, err := decodeSummaryReply([]byte(`{"v":"1","no_data":[]}`), p); err != nil || len(got) != 0 {
 		t.Errorf("empty answer: %v %v", got, err)
+	}
+}
+
+// TestRejections: the public API's rejection counters reach core through
+// /sync/status; only the fixed kinds are kept, and the client refuses an
+// answer with any other key (design 3.15).
+func TestRejections(t *testing.T) {
+	st, c, _ := setup(t)
+	st.Reject("host")
+	st.Reject("host")
+	st.Reject("smuggling")
+	st.Reject("made-up")
+	s, err := c.GetStatus(context.Background())
+	if err != nil || len(s.Rejections) != 2 || s.Rejections["host"] != 2 || s.Rejections["smuggling"] != 1 {
+		t.Fatalf("status %+v %v", s, err)
+	}
+	for name, b := range map[string]string{
+		"control (valid)": `{"v":"` + Format + `","version":"v1","commit":"abc","uptime_s":1,"backlog":0,"backlog_cap":1,"rejections":{"host":1}}`,
+		"unknown kind":    `{"v":"` + Format + `","version":"v1","commit":"abc","uptime_s":1,"backlog":0,"backlog_cap":1,"rejections":{"evil":1}}`,
+		"negative":        `{"v":"` + Format + `","version":"v1","commit":"abc","uptime_s":1,"backlog":0,"backlog_cap":1,"rejections":{"host":-1}}`,
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(b)) }))
+		c2, _ := NewClient(strings.TrimPrefix(srv.URL, "http://"), key, NewCounter(filepath.Join(t.TempDir(), "c")))
+		if _, err := c2.GetStatus(context.Background()); (err == nil) != (name == "control (valid)") {
+			t.Errorf("%s: %v", name, err)
+		}
+		srv.Close()
 	}
 }

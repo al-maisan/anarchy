@@ -389,10 +389,17 @@ components:
     Summary:
       type: object
       additionalProperties: false
-      required: [v, kind, core_time]
+      required: [v, kind, core_time, host]
       properties:
         v: { const: "1" }
         kind: { const: summary }
+        host:
+          type: string
+          maxLength: 253
+          description: |
+            The configured public_host (lower case, no port). The public API
+            answers 421 to any other Host (design 3.15); the api reads no
+            config of its own, so it learns the host here.
         core_time:
           type: integer
           minimum: 1
@@ -444,7 +451,7 @@ components:
     Status:
       type: object
       additionalProperties: false
-      required: [v, version, commit, uptime_s, backlog, backlog_cap]
+      required: [v, version, commit, uptime_s, backlog, backlog_cap, rejections]
       properties:
         v: { const: "1" }
         version: { type: string }
@@ -452,6 +459,12 @@ components:
         uptime_s: { type: integer, minimum: 0 }
         backlog: { type: integer, minimum: 0, description: Inbox entries not yet acknowledged. }
         backlog_cap: { type: integer, minimum: 0 }
+        rejections:
+          type: object
+          description: Refused public requests per kind since the api started (design 3.15).
+          propertyNames:
+            enum: [smuggling, host, method, path, query, header, content_type, length, size, json, field, proof, rate, in_flight, panic]
+          additionalProperties: { type: integer, minimum: 0 }
 
     Version:
       type: object

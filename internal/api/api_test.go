@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +30,7 @@ const (
 	bob  = "bob-a1b2c3"
 	uuid = "0f8fad5b-d9cb-469f-a165-70867728950e"
 	slot = "2026-12-21T09:00Z/30"
+	host = "book.example.org"
 )
 
 var syncKey = bytes.Repeat([]byte{7}, 32)
@@ -39,6 +41,10 @@ type env struct {
 	core *syncapi.Client
 	pub  *httptest.Server
 	now  time.Time
+
+	mu    sync.Mutex
+	store *syncapi.Store
+	logs  strings.Builder // what anarchy api would log for rejections
 }
 
 func newEnv(t *testing.T) *env {
@@ -51,11 +57,17 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a, err := NewServer(store)
+	e := &env{t: t, core: c, now: time.Now(), store: store}
+	a, err := NewServer(store, func(kind string) { // as cmd/anarchy does
+		store.Reject(kind)
+		e.mu.Lock()
+		e.logs.WriteString("anarchy api: rejected " + kind + "\n")
+		e.mu.Unlock()
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, api: a, core: c, now: time.Now()}
+	e.api = a
 	a.now = func() time.Time { return e.now }
 	e.pub = httptest.NewServer(a)
 	t.Cleanup(e.pub.Close)
@@ -69,7 +81,7 @@ func (e *env) push(paused []string, generatedAgo time.Duration) {
 	ctx := context.Background()
 	coreNow := time.Now().UnixMilli()
 	gen := coreNow - generatedAgo.Milliseconds()
-	if err := e.core.Push(ctx, &syncapi.Public{Kind: "summary", CoreTime: coreNow, Tenants: []syncapi.TenantState{
+	if err := e.core.Push(ctx, &syncapi.Public{Kind: "summary", CoreTime: coreNow, Host: "book.example.org", Tenants: []syncapi.TenantState{
 		{Name: anna, Paused: paused, GeneratedAt: gen}, {Name: bob, GeneratedAt: gen}}}); err != nil {
 		e.t.Fatal(err)
 	}
@@ -103,6 +115,7 @@ func (e *env) pull() []syncapi.Pulled {
 func (e *env) do(method, path, ctype string, body []byte) (int, string) {
 	e.t.Helper()
 	req, _ := http.NewRequest(method, e.pub.URL+path, bytes.NewReader(body))
+	req.Host = host // as the proxy passes it
 	if ctype != "" {
 		req.Header.Set("Content-Type", ctype)
 	}
@@ -357,6 +370,7 @@ func TestBookAndBackPressure(t *testing.T) {
 	// Chunked bodies need a Content-Length.
 	req, _ := http.NewRequest("POST", e.pub.URL+"/api/"+bob+"/book", strings.NewReader("{}"))
 	req.Header.Set("Content-Type", ct)
+	req.Host = host
 	req.ContentLength = -1
 	req.TransferEncoding = []string{"chunked"}
 	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != 411 {

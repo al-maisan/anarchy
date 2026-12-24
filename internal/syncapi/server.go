@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -29,7 +30,9 @@ type Store struct {
 	tenants  map[string]*tenantBox
 	order    []string // tenant names, for the round-robin pull
 	next     int
-	coreTime int64     // core's clock at the last summary, ms
+	coreTime int64  // core's clock at the last summary, ms
+	host     string // the public host of the last summary
+	rejects  map[string]uint64
 	pushedAt time.Time // when that summary was accepted (monotonic)
 	pulledAt time.Time // when core last pulled the inbox (monotonic)
 }
@@ -159,7 +162,7 @@ func (s *Store) setSummary(p *Public, at time.Time) []string {
 	} else {
 		s.next = 0
 	}
-	s.coreTime, s.pushedAt = p.CoreTime, at
+	s.coreTime, s.host, s.pushedAt = p.CoreTime, p.Host, at
 	noData := []string{}
 	for _, n := range order {
 		if tenants[n].public == nil {
@@ -207,6 +210,39 @@ func (s *Store) SincePull(now time.Time) (time.Duration, bool) {
 
 // Ready reports whether core's first summary has arrived (until then every
 // public route answers 503, design 3.4).
+// Host is the public host of core's last summary; ok is false before
+// the first one.
+func (s *Store) Host() (string, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.host, !s.pushedAt.IsZero()
+}
+
+// Reject counts one refused public request of a kind in RejectKinds;
+// other kinds are ignored, so the map stays bounded.
+func (s *Store) Reject(kind string) {
+	if !slices.Contains(RejectKinds, kind) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.rejects == nil {
+		s.rejects = map[string]uint64{}
+	}
+	s.rejects[kind]++
+}
+
+// Rejections returns a copy of the counters.
+func (s *Store) Rejections() map[string]uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	m := make(map[string]uint64, len(s.rejects))
+	for k, v := range s.rejects {
+		m[k] = v
+	}
+	return m
+}
+
 func (s *Store) Ready() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -363,7 +399,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, map[string]string{"v": Format})
 	case "GET /sync/status":
 		reply(w, http.StatusOK, Status{V: Format, Version: s.build.Version, Commit: s.build.Commit,
-			UptimeS: int64(time.Since(s.started).Seconds()), Backlog: s.store.backlog(), BacklogCap: 2 * BacklogPerTenant * MaxTenants})
+			UptimeS: int64(time.Since(s.started).Seconds()), Backlog: s.store.backlog(), BacklogCap: 2 * BacklogPerTenant * MaxTenants,
+			Rejections: s.store.Rejections()})
 	case "GET /sync/version":
 		reply(w, http.StatusOK, Version{V: Format, Version: s.build.Version, Commit: s.build.Commit})
 	}

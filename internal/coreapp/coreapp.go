@@ -64,6 +64,7 @@ type Tenant struct {
 type App struct {
 	StateDir string
 	BaseURL  string // public_base_url without a trailing slash
+	Host     string // public_host: the api answers only for it (design 3.15)
 	IDDomain string
 	Refresh  time.Duration     // slot refresh (design 3.20)
 	Quota    int               // request files per tenant (core.state_quota)
@@ -347,7 +348,7 @@ type publicConfig struct {
 // or that the api does not hold (after its restart). It stops at the first
 // failed call (design 3.16).
 func (a *App) push(ctx context.Context) error {
-	sum := &syncapi.Public{Kind: "summary", CoreTime: a.Now().UnixMilli(), Tenants: []syncapi.TenantState{}}
+	sum := &syncapi.Public{Kind: "summary", CoreTime: a.Now().UnixMilli(), Host: a.Host, Tenants: []syncapi.TenantState{}}
 	states := map[*Tenant]*tenantState{}
 	for _, t := range a.Tenants {
 		ts := syncapi.TenantState{Name: t.Name, Paused: []string{}}

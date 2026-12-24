@@ -123,26 +123,10 @@ func (p *pow) verify(b64, tenant, route string) error {
 	if !ok || at > now || now-at > challengeTTL {
 		return errPoW
 	}
-	// Reserve the challenge before the one key derivation: a replay, a
-	// second try on a challenge that failed, or one being checked right now,
-	// is refused without any derivation. A full cache refuses (fail closed).
-	p.mu.Lock()
-	p.sweep(now)
-	if _, bad := p.failed[c.Signature]; bad {
-		p.mu.Unlock()
-		return errPoW
+	// One key derivation at most per challenge (reserve).
+	if err := p.reserve(c.Signature, tenant, at, now); err != nil {
+		return err
 	}
-	if _, seen := p.used[c.Signature]; seen {
-		p.mu.Unlock()
-		return errReplayed
-	}
-	if len(p.used) >= replayTotal || p.perTen[tenant] >= replayPerTen {
-		p.mu.Unlock()
-		return errReplayFull
-	}
-	p.used[c.Signature] = usedEntry{tenant, at + challengeTTL}
-	p.perTen[tenant]++
-	p.mu.Unlock()
 
 	res, err := altcha.VerifySolution(altcha.VerifySolutionOptions{
 		Challenge:           c,
@@ -153,21 +137,48 @@ func (p *pow) verify(b64, tenant, route string) error {
 	if err == nil && res.Verified {
 		return nil
 	}
-	// Not solved: the reservation is dropped, so it never holds a place in
-	// the replay cache. A challenge of ours (valid signature) goes to the
-	// failed set: one try per challenge. A forged signature is not kept
-	// (forging is free, so it could fill the set). A full set keeps
-	// nothing more: a retry then costs one more derivation, no more.
+	// Not solved: drop the reservation; a challenge of ours is failed.
+	p.release(c.Signature, at, res.InvalidSignature != nil && !*res.InvalidSignature)
+	return errPoW
+}
+
+// reserve takes the challenge's place in the replay cache before the key
+// derivation: a replay, a second try on a challenge that failed, or one
+// being checked right now, is refused without any derivation. A full cache
+// refuses (fail closed).
+func (p *pow) reserve(sig, tenant string, at, now time.Duration) error {
 	p.mu.Lock()
-	if e, ok := p.used[c.Signature]; ok {
-		delete(p.used, c.Signature)
+	defer p.mu.Unlock()
+	p.sweep(now)
+	if _, bad := p.failed[sig]; bad {
+		return errPoW
+	}
+	if _, seen := p.used[sig]; seen {
+		return errReplayed
+	}
+	if len(p.used) >= replayTotal || p.perTen[tenant] >= replayPerTen {
+		return errReplayFull
+	}
+	p.used[sig] = usedEntry{tenant, at + challengeTTL}
+	p.perTen[tenant]++
+	return nil
+}
+
+// release drops the reservation of a challenge that was not solved, so it
+// never holds a place in the replay cache. A challenge of ours (ours is
+// true: valid signature) goes to the failed set: one try per challenge. A
+// forged signature is not kept (forging is free, so it could fill the set).
+// A full set keeps nothing more: a retry then costs one more derivation.
+func (p *pow) release(sig string, at time.Duration, ours bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if e, ok := p.used[sig]; ok {
+		delete(p.used, sig)
 		p.perTen[e.tenant]--
 	}
-	if res.InvalidSignature != nil && !*res.InvalidSignature && len(p.failed) < failedTotal {
-		p.failed[c.Signature] = at + challengeTTL
+	if ours && len(p.failed) < failedTotal {
+		p.failed[sig] = at + challengeTTL
 	}
-	p.mu.Unlock()
-	return errPoW
 }
 
 // sweep drops used challenges that have expired anyway; nothing is evicted

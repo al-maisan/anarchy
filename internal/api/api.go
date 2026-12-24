@@ -28,12 +28,26 @@ import (
 
 // Times of design 3.9.
 const (
-	staleAfter   = 15 * time.Minute  // slots older than this: 503
-	backPressure = 120 * time.Second // no pull for this long: POST answers 503
-	repeatTTL    = 10 * time.Minute  // a token (and slot) seen again in this time is dropped
-	repeatMax    = 400               // per tenant; full: 503 for that page, never a silent drop
-	hardRate     = replayPerTen / 10 // challenges per tenant per minute that raise the difficulty (easy ones alone fill at most half the replay cache)
+	staleAfter        = 15 * time.Minute  // slots older than this: 503
+	backPressure      = 120 * time.Second // no pull for this long: POST answers 503
+	repeatTTL         = 10 * time.Minute  // a token (and slot) seen again in this time is dropped
+	repeatMax         = 400               // per tenant; full: 503 for that page, never a silent drop
+	hardRate          = replayPerTen / 10 // challenges per tenant per minute that raise the difficulty (easy ones alone fill at most half the replay cache)
+	maxInFlight       = 32                // requests handled at once; more: 503 (design 3.15)
+	maxInFlightTenant = 4                 // of those, per tenant (design 3.18)
 )
+
+// securityHeaders go on every answer of the public API, also on the
+// pre-check's refusals (design 3.15); the proxy sets them again.
+var securityHeaders = [][2]string{
+	{"Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'"},
+	{"X-Content-Type-Options", "nosniff"},
+	{"X-Frame-Options", "DENY"},
+	{"Referrer-Policy", "no-referrer"},
+	{"Permissions-Policy", "accelerometer=(), camera=(), display-capture=(), geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), midi=(), payment=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), usb=(), xr-spatial-tracking=()"},
+	{"Cross-Origin-Opener-Policy", "same-origin"},
+	{"Cross-Origin-Resource-Policy", "same-origin"},
+}
 
 // Pause reasons under which slots are still served (with new bookings off)
 // so guests can reschedule (design 3.18); any other reason gives 503.
@@ -41,14 +55,17 @@ var servesSlots = map[string]bool{"manual": true, "confirm_budget": true, "booki
 
 // Server is the public API.
 type Server struct {
-	store *syncapi.Store
-	pow   *pow
-	now   func() time.Time
+	store  *syncapi.Store
+	pow    *pow
+	now    func() time.Time
+	reject func(kind string) // told every rejection's kind (design 3.15); never input
+	busy   chan struct{}     // in-flight requests
 
 	mu      sync.Mutex
 	views   map[*syncapi.Public]*view       // parsed tenant data, by push
 	repeats map[string]map[string]time.Time // tenant → link token (+ slot) → when first seen
 	rate    map[string][]time.Time          // challenges per tenant, last minute
+	flight  map[string]int                  // in-flight requests per known tenant
 }
 
 // view is a tenant's data push, parsed once.
@@ -57,14 +74,18 @@ type view struct {
 	config json.RawMessage
 }
 
-// NewServer serves the public API from store.
-func NewServer(store *syncapi.Store) (*Server, error) {
+// NewServer serves the public API from store; reject (may be nil) is told
+// the kind of every refused request.
+func NewServer(store *syncapi.Store, reject func(kind string)) (*Server, error) {
 	p, err := newPoW(time.Now)
 	if err != nil {
 		return nil, err
 	}
-	return &Server{store: store, pow: p, now: time.Now, views: map[*syncapi.Public]*view{},
-		repeats: map[string]map[string]time.Time{}, rate: map[string][]time.Time{}}, nil
+	if reject == nil {
+		reject = func(string) {}
+	}
+	return &Server{store: store, pow: p, now: time.Now, reject: reject, busy: make(chan struct{}, maxInFlight),
+		views: map[*syncapi.Public]*view{}, repeats: map[string]map[string]time.Time{}, rate: map[string][]time.Time{}, flight: map[string]int{}}, nil
 }
 
 var (
@@ -73,9 +94,11 @@ var (
 
 func reply(w http.ResponseWriter, code int, v any) {
 	h := w.Header()
+	for _, kv := range securityHeaders {
+		h.Set(kv[0], kv[1])
+	}
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
-	h.Set("X-Content-Type-Options", "nosniff")
 	w.WriteHeader(code)
 	json.NewEncoder(w).Encode(v)
 }
@@ -88,14 +111,50 @@ func fail(w http.ResponseWriter, code int, e string) {
 	reply(w, code, map[string]string{"error": e})
 }
 
+// refuse answers a refused request and counts its kind.
+func (s *Server) refuse(w http.ResponseWriter, code int, e, kind string) {
+	s.reject(kind)
+	fail(w, code, e)
+}
+
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.RawQuery != "" || r.URL.ForceQuery || r.RequestURI != r.URL.Path {
-		fail(w, http.StatusBadRequest, "bad_request")
+	select {
+	case s.busy <- struct{}{}:
+		defer func() { <-s.busy }()
+	default:
+		s.refuse(w, http.StatusServiceUnavailable, "busy", "in_flight")
+		return
+	}
+	// A handler writes its answer last, so after a panic nothing has been
+	// written yet and the 500 below is the whole answer.
+	defer func() {
+		if v := recover(); v != nil {
+			s.refuse(w, http.StatusInternalServerError, "internal", "panic")
+		}
+	}()
+	s.serve(w, r)
+}
+
+func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
+	if r.ProtoMajor != 1 || r.ProtoMinor != 1 || r.Method == http.MethodConnect || len(r.RequestURI) > MaxTarget {
+		s.refuse(w, http.StatusBadRequest, "bad_request", "smuggling")
+		return
+	}
+	if host, ok := s.store.Host(); ok && !strings.EqualFold(r.Host, host) {
+		s.refuse(w, http.StatusMisdirectedRequest, "misdirected", "host")
+		return
+	}
+	if r.URL.RawQuery != "" || r.URL.ForceQuery {
+		s.refuse(w, http.StatusBadRequest, "bad_request", "query")
+		return
+	}
+	if r.RequestURI != r.URL.Path || strings.Contains(r.URL.Path, "//") || strings.Contains(r.URL.Path, "/.") {
+		s.refuse(w, http.StatusBadRequest, "bad_request", "path")
 		return
 	}
 	m := pathRe.FindStringSubmatch(r.URL.Path)
 	if m == nil {
-		fail(w, http.StatusNotFound, "not_found")
+		s.refuse(w, http.StatusNotFound, "not_found", "path")
 		return
 	}
 	name, route := m[1], m[2]
@@ -105,7 +164,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != method {
 		w.Header().Set("Allow", method)
-		fail(w, http.StatusMethodNotAllowed, "method")
+		s.refuse(w, http.StatusMethodNotAllowed, "method", "method")
 		return
 	}
 	// Before core's first push nothing is known: 503 for every name, so a
@@ -119,6 +178,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusNotFound, "not_found")
 		return
 	}
+	// The per-tenant slot is taken only for a known tenant, so the map is
+	// bounded by the tenants; the defer frees it after a panic too.
+	if !s.takeFlight(name) {
+		s.refuse(w, http.StatusServiceUnavailable, "busy", "in_flight")
+		return
+	}
+	defer s.freeFlight(name)
 	switch {
 	case route == "slots":
 		s.slots(w, name, state, pub)
@@ -138,6 +204,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusOK, c)
 	default:
 		s.post(w, r, name, route, state, pub)
+	}
+}
+
+// takeFlight takes one of the tenant's maxInFlightTenant request slots
+// (design 3.18); false when they are all in use.
+func (s *Server) takeFlight(tenant string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.flight[tenant] >= maxInFlightTenant {
+		return false
+	}
+	s.flight[tenant]++
+	return true
+}
+
+func (s *Server) freeFlight(tenant string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.flight[tenant]--; s.flight[tenant] <= 0 {
+		delete(s.flight, tenant)
 	}
 }
 
@@ -216,20 +302,20 @@ func (s *Server) slots(w http.ResponseWriter, name string, st syncapi.TenantStat
 func (s *Server) post(w http.ResponseWriter, r *http.Request, name, route string, st syncapi.TenantState, pub *syncapi.Public) {
 	if ct, params, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || ct != "application/json" ||
 		(len(params) > 1 || (len(params) == 1 && !strings.EqualFold(params["charset"], "utf-8"))) {
-		fail(w, http.StatusUnsupportedMediaType, "unsupported_type")
+		s.refuse(w, http.StatusUnsupportedMediaType, "unsupported_type", "content_type")
 		return
 	}
 	if len(r.TransferEncoding) > 0 || r.ContentLength < 0 {
-		fail(w, http.StatusLengthRequired, "length_required")
+		s.refuse(w, http.StatusLengthRequired, "length_required", "length")
 		return
 	}
 	if r.ContentLength > request.MaxBody {
-		fail(w, http.StatusRequestEntityTooLarge, "too_large")
+		s.refuse(w, http.StatusRequestEntityTooLarge, "too_large", "size")
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, request.MaxBody+1))
 	if err != nil || len(body) > request.MaxBody {
-		fail(w, http.StatusRequestEntityTooLarge, "too_large")
+		s.refuse(w, http.StatusRequestEntityTooLarge, "too_large", "size")
 		return
 	}
 	// Back-pressure: only acknowledge while core is collecting (design 3.9).
@@ -246,7 +332,7 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request, name, route string
 	if route == "book" {
 		b, err := request.DecodeBook(body)
 		if err != nil {
-			fail(w, http.StatusBadRequest, "bad_request")
+			s.refuse(w, http.StatusBadRequest, "bad_request", bodyKind(err))
 			return
 		}
 		v := s.view(pub)
@@ -255,7 +341,7 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request, name, route string
 			return
 		}
 		if !v.slots.Has(b.Slot) {
-			fail(w, http.StatusBadRequest, "bad_request")
+			s.refuse(w, http.StatusBadRequest, "bad_request", "field")
 			return
 		}
 		if !s.proof(w, b.Altcha, name, route) {
@@ -267,13 +353,13 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request, name, route string
 	}
 	l, err := request.DecodeLink(request.Route(route), body)
 	if err != nil {
-		fail(w, http.StatusBadRequest, "bad_request")
+		s.refuse(w, http.StatusBadRequest, "bad_request", bodyKind(err))
 		return
 	}
 	if route == "reschedule" {
 		v := s.view(pub)
 		if v == nil || !v.slots.Has(l.Slot) {
-			fail(w, http.StatusBadRequest, "bad_request")
+			s.refuse(w, http.StatusBadRequest, "bad_request", "field")
 			return
 		}
 	}
@@ -312,9 +398,19 @@ func (s *Server) proof(w http.ResponseWriter, payload, name, route string) bool 
 	case errors.Is(err, errReplayFull):
 		fail(w, http.StatusServiceUnavailable, "busy")
 	default:
-		fail(w, http.StatusBadRequest, "bad_request")
+		s.refuse(w, http.StatusBadRequest, "bad_request", "proof")
 	}
 	return false
+}
+
+// bodyKind sorts a refused body into "json" (its shape) or "field" (a
+// field rule after decoding) for the rejection counters.
+func bodyKind(err error) string {
+	var e *request.Error
+	if errors.As(err, &e) && e.Field != "" && e.Rule != "duplicate key" && e.Rule != "not a string" && e.Rule != "missing" {
+		return "field"
+	}
+	return "json"
 }
 
 // Results of repeated.

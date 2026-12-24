@@ -43,7 +43,13 @@ func runAPI(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "anarchy api:", err)
 		return 1
 	}
-	pubH, err := api.NewServer(store)
+	// Each refused public request is counted (for core's status) and
+	// logged as its kind only, never with input (design 3.15).
+	reject := func(kind string) {
+		store.Reject(kind)
+		fmt.Fprintln(stderr, "anarchy api: rejected", kind)
+	}
+	pubH, err := api.NewServer(store, reject)
 	if err != nil {
 		fmt.Fprintln(stderr, "anarchy api:", err)
 		return 1
@@ -52,7 +58,10 @@ func runAPI(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	errs := make(chan error, 2)
 	servers := []*http.Server{newHTTPServer(pubH), newHTTPServer(syncH)}
-	for i, l := range []net.Listener{api.LimitListener(pubL, api.MaxPublicConns), api.LimitListener(syncL, api.MaxSyncConns)} {
+	// One request per public connection, so the raw pre-check sees every
+	// header block Go parses (design 3.15).
+	servers[0].SetKeepAlivesEnabled(false)
+	for i, l := range []net.Listener{api.PreCheck(api.LimitListener(pubL, api.MaxPublicConns), reject), api.LimitListener(syncL, api.MaxSyncConns)} {
 		go func(s *http.Server, l net.Listener) { errs <- s.Serve(l) }(servers[i], l)
 	}
 	fmt.Fprintln(stdout, "anarchy api: serving", buildinfo.Get())

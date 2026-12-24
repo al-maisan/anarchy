@@ -28,6 +28,7 @@ import (
 	"strconv"
 	"unicode/utf8"
 
+	"github.com/al-maisan/anarchy/internal/fields"
 	"github.com/al-maisan/anarchy/internal/keys"
 	"github.com/al-maisan/anarchy/internal/request"
 )
@@ -239,13 +240,15 @@ type TenantState struct {
 }
 
 // Public is the body of PUT /sync/public: either the summary sent on
-// every run (Kind "summary": the tenant set, pause flags, core's time) or
+// every run (Kind "summary": the tenant set, pause flags, core's time, the
+// public host the api answers for) or
 // one tenant's data (Kind "tenant"). The tenant data (slots, public config,
 // limits) is defined by its own issues; here it is bounded JSON objects.
 type Public struct {
 	V        string          `json:"v"`
 	Kind     string          `json:"kind"`
 	CoreTime int64           `json:"core_time,omitempty"`
+	Host     string          `json:"host,omitempty"`
 	Tenants  []TenantState   `json:"tenants,omitempty"`
 	Name     string          `json:"name,omitempty"`
 	Data     json.RawMessage `json:"data,omitempty"`
@@ -265,6 +268,9 @@ func (p *Public) check() error {
 		if p.CoreTime <= 0 || p.Name != "" || p.Data != nil || p.Limits != nil || p.KnownIDs != nil {
 			return errors.New("summary: wrong fields")
 		}
+		if fields.Hostname(p.Host) != nil {
+			return errors.New("summary: bad host")
+		}
 		if len(p.Tenants) > MaxTenants {
 			return errors.New("summary: too many tenants")
 		}
@@ -281,7 +287,7 @@ func (p *Public) check() error {
 			}
 		}
 	case "tenant":
-		if p.CoreTime != 0 || p.Tenants != nil || !tenantRe.MatchString(p.Name) {
+		if p.CoreTime != 0 || p.Tenants != nil || p.Host != "" || !tenantRe.MatchString(p.Name) {
 			return errors.New("tenant: wrong fields")
 		}
 		if !jsonObject(p.Data, MaxPublic) || !jsonObject(p.Limits, MaxLimits) {
@@ -329,7 +335,13 @@ type Status struct {
 	UptimeS    int64  `json:"uptime_s"`
 	Backlog    int    `json:"backlog"`
 	BacklogCap int    `json:"backlog_cap"`
+	// Rejections counts the public API's refused requests per kind since
+	// its start (design 3.15); keys only from RejectKinds.
+	Rejections map[string]uint64 `json:"rejections"`
 }
+
+// RejectKinds are the kinds of refused public requests (design 3.15).
+var RejectKinds = []string{"smuggling", "host", "method", "path", "query", "header", "content_type", "length", "size", "json", "field", "proof", "rate", "in_flight", "panic"}
 
 // decodeStrict decodes exactly one JSON value into v: valid UTF-8, unknown
 // fields refused, no trailing data.

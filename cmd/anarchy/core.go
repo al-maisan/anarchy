@@ -118,6 +118,7 @@ func loadCore(state, credDir string) (*coreapp.App, error) {
 	app := &coreapp.App{
 		StateDir: state,
 		BaseURL:  strings.TrimSuffix(m.PublicBaseURL, "/"),
+		Host:     m.PublicHost,
 		IDDomain: m.SMTP.MessageIDDomain,
 		Refresh:  m.Core.SlotRefresh.D(),
 		Quota:    m.Core.StateQuota,

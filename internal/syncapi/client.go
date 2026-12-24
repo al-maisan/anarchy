@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -290,6 +291,11 @@ func (c *Client) GetStatus(ctx context.Context) (*Status, error) {
 	var s Status
 	if err := decodeStrict(b, &s); err != nil || s.V != Format {
 		return nil, errors.New("status: malformed answer")
+	}
+	for k := range s.Rejections {
+		if !slices.Contains(RejectKinds, k) {
+			return nil, errors.New("status: malformed answer")
+		}
 	}
 	return &s, nil
 }

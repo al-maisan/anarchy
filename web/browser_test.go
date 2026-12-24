@@ -98,6 +98,7 @@ func (s *site) handler(apiH http.Handler, hdr http.Header) http.Handler {
 		p := r.URL.Path
 		switch {
 		case strings.HasPrefix(p, "/api/"):
+			r.Host = "book.example.org" // the proxy passes the public host (design 3.15)
 			apiH.ServeHTTP(w, r)
 		case bookRe.MatchString(p):
 			http.ServeFile(w, r, "book.html")
@@ -352,7 +353,7 @@ func (k *core) push(known, paused []string) {
 	k.t.Helper()
 	ctx := context.Background()
 	now := time.Now().UnixMilli()
-	if err := k.c.Push(ctx, &syncapi.Public{Kind: "summary", CoreTime: now, Tenants: []syncapi.TenantState{{Name: tenant, Paused: paused, GeneratedAt: now}}}); err != nil {
+	if err := k.c.Push(ctx, &syncapi.Public{Kind: "summary", CoreTime: now, Host: "book.example.org", Tenants: []syncapi.TenantState{{Name: tenant, Paused: paused, GeneratedAt: now}}}); err != nil {
 		k.t.Fatal(err)
 	}
 	cfg := map[string]any{"title": "Book a call with Anna", "display_name": "Anna", "time_zone": "Europe/Berlin", "privacy_host": "Example Hosting", "keep_days": 30}
@@ -402,7 +403,7 @@ func TestBrowser(t *testing.T) {
 	k := &core{t: t, c: sc, starts: []time.Time{day.Add(9 * time.Hour), day.Add(9*time.Hour + 30*time.Minute)}}
 	k.push(nil, nil)
 	k.pull() // core is collecting: POSTs are accepted
-	a, err := api.NewServer(store)
+	a, err := api.NewServer(store, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
