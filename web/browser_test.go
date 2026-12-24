@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -224,6 +225,34 @@ func (b *tab) wait(expr string) {
 		}
 	}
 	b.t.Fatalf("timed out waiting for %s (status %s, logs %q)", expr, b.eval(`document.getElementById("status").textContent`), b.c.takeLogs())
+}
+
+// expect404s takes the console log until each URL was logged as a 404
+// load error; any other entry fails the test. Requests running in parallel
+// may log after the page shows its status, so it waits for all of them.
+func (b *tab) expect404s(urls ...string) {
+	b.t.Helper()
+	seen := map[string]bool{}
+	for end := time.Now().Add(10 * time.Second); len(seen) < len(urls) && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		for _, l := range b.c.takeLogs() {
+			var e struct {
+				Entry struct{ Source, Level, Text, URL string } `json:"entry"`
+			}
+			raw, ok := strings.CutPrefix(l, "Log.entryAdded ")
+			ok = ok && json.Unmarshal([]byte(raw), &e) == nil && e.Entry.Source == "network" && e.Entry.Level == "error" &&
+				strings.Contains(e.Entry.Text, "status of 404") && slices.Contains(urls, e.Entry.URL) && !seen[e.Entry.URL]
+			if !ok {
+				b.t.Errorf("unexpected console entry: %s", l)
+				continue
+			}
+			seen[e.Entry.URL] = true
+		}
+	}
+	for _, u := range urls {
+		if !seen[u] {
+			b.t.Errorf("no 404 logged for %s", u)
+		}
+	}
 }
 
 func (b *tab) open(url string) {
@@ -482,7 +511,10 @@ func TestBrowser(t *testing.T) {
 	// An unknown page says so.
 	b.open(web.URL + "/nobody-here/")
 	b.wait(`document.getElementById("status").textContent === "This page does not exist."`)
-	b.c.takeLogs() // the 404s of that page
+	// The page asks for config and slots at once and shows the status on
+	// the first 404, so the second 404 may be logged later: take both
+	// here, and nothing else (#91).
+	b.expect404s(web.URL+"/api/nobody-here/config", web.URL+"/api/nobody-here/slots")
 
 	// A link page with a broken token sends nothing.
 	before = len(s.log())
