@@ -5,6 +5,7 @@ package booking
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -464,4 +465,72 @@ func TestCancelFailedTwice(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// The operator's cancel writes cancelling only, as a host cancel at now;
+// the next turn removes the event and marks both cancel mails due.
+func TestCancelRequest(t *testing.T) {
+	g := newRig(t)
+	r := g.booked(t, "guest@example.net", slotA)
+	g.now = startA.Add(-time.Millisecond)
+	if err := g.m.CancelRequest(r.ID); err != nil {
+		t.Fatal(err)
+	}
+	r = g.byEmail(t, "guest@example.net")
+	wantState(t, r, Cancelling)
+	if !r.d.CancelHost || r.d.CancelMS != g.now.UnixMilli() || len(g.cal.ifMatch) != 0 {
+		t.Errorf("host %v, cancel_ms %d, DELETEs %v", r.d.CancelHost, r.d.CancelMS, g.cal.ifMatch)
+	}
+	if rep := g.turn(t); rep.Cancelled != 1 {
+		t.Errorf("turn: %+v", rep)
+	}
+	r = g.byEmail(t, "guest@example.net")
+	wantState(t, r, Cancelled, MailCancel, MailCancelNotice)
+	if _, ok := g.cal.objs[r.ID+".ics"]; ok || r.d.Sequence != 1 {
+		t.Errorf("event left or sequence %d", r.d.Sequence)
+	}
+}
+
+// What the operator's cancel refuses, each by its rule, with the state
+// file unchanged: not booked (open, cancelling, cancelled), at or after
+// the start, an unknown or malformed ID.
+func TestCancelRequestRefused(t *testing.T) {
+	g := newRig(t)
+	o := g.request(t, "open@example.net", slotA)
+	r := g.booked(t, "guest@example.net", "2027-01-05T10:00Z/30")
+	start := startA.Add(time.Hour)
+	refused := func(name, id string, want func(error) bool) {
+		t.Helper()
+		before := g.all(t)
+		err := g.m.CancelRequest(id)
+		if !want(err) {
+			t.Errorf("%s: %v", name, err)
+		}
+		after := g.all(t)
+		for i := range before {
+			if string(before[i].Data) != string(after[i].Data) || before[i].State != after[i].State {
+				t.Errorf("%s: state of %s changed", name, before[i].ID)
+			}
+		}
+	}
+	is := func(target error) func(error) bool { return func(err error) bool { return errors.Is(err, target) } }
+	refused("confirm_sent", o.ID, is(ErrNotBooked))
+	g.now = start
+	refused("at the start", r.ID, is(ErrStarted))
+	g.now = start.Add(time.Hour)
+	refused("after the start", r.ID, is(ErrStarted))
+	g.now = t0
+	unknown, _ := keys.NewRequestID()
+	refused("unknown", unknown, is(os.ErrNotExist))
+	refused("malformed", "../"+r.ID, func(err error) bool { return err != nil && strings.Contains(err.Error(), "not a request ID") })
+	g.cal.delDown = true
+	if err := g.m.CancelRequest(r.ID); err != nil {
+		t.Fatal(err)
+	}
+	g.turn(t) // the DELETE fails: still cancelling
+	refused("cancelling", r.ID, is(ErrNotBooked))
+	g.cal.delDown = false
+	g.turn(t)
+	wantState(t, g.byEmail(t, "guest@example.net"), Cancelled)
+	refused("cancelled", r.ID, is(ErrNotBooked))
 }

@@ -27,6 +27,7 @@ var commands = map[string]command{
 	"check":   runCheck,
 	"resume":  runResume,
 	"migrate": runMigrate,
+	"cancel":  runCancel,
 	"core":    runCore,
 }
 

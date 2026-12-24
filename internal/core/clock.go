@@ -65,8 +65,7 @@ func CheckClock(stateDir string, now time.Time) (bool, error) {
 	case err != nil:
 		return false, err
 	}
-	last := time.UnixMilli(c.LastMS)
-	if c.Stepped || now.Before(last) || now.Sub(last) > ClockJump {
+	if !c.sane(now) {
 		if !c.Stepped {
 			c.Stepped = true
 			if err := writeClock(stateDir, c); err != nil {
@@ -76,6 +75,25 @@ func CheckClock(stateDir string, now time.Time) (bool, error) {
 		return false, nil
 	}
 	return true, writeClock(stateDir, &clockState{LastMS: now.UnixMilli()})
+}
+
+// sane: no step seen before, and now is not before the last run nor more
+// than ClockJump after it.
+func (c *clockState) sane(now time.Time) bool {
+	last := time.UnixMilli(c.LastMS)
+	return !c.Stepped && !now.Before(last) && now.Sub(last) <= ClockJump
+}
+
+// ClockOK is CheckClock without the write, for an operator command that
+// acts on "now" under the lock: it reports false during a clock pause or
+// when now would start one. A missing record (core never ran) is an
+// error, like a broken one.
+func ClockOK(stateDir string, now time.Time) (bool, error) {
+	c, err := readClock(stateDir)
+	if err != nil {
+		return false, err
+	}
+	return c.sane(now), nil
 }
 
 // AcceptClock ends a clock pause (`anarchy resume --accept-clock`): the

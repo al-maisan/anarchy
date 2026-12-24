@@ -25,7 +25,7 @@ func TestRun(t *testing.T) {
 	}{
 		{"no args", nil, exitUsage, "", "usage: anarchy"},
 		{"unknown", []string{"nope"}, exitUsage, "", "unknown subcommand"},
-		{"unknown not echoed", []string{"<x>"}, exitUsage, "", "subcommands: api, check, core, migrate, resume, version"},
+		{"unknown not echoed", []string{"<x>"}, exitUsage, "", "subcommands: api, cancel, check, core, migrate, resume, version"},
 		{"version", []string{"version"}, exitOK, "anarchy dev ", ""},
 		{"version extra arg", []string{"version", "x"}, exitUsage, "", "usage: anarchy version"},
 		{"api extra arg", []string{"api", "x"}, exitUsage, "", "usage: anarchy api"},

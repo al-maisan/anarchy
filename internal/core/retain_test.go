@@ -162,3 +162,31 @@ func TestPruneUnusable(t *testing.T) {
 		t.Error("an empty log was rewritten")
 	}
 }
+
+// ClockOK reads the guard without writing: no record is an error; a step
+// back, a jump forward and a pause seen before report false, and the
+// record is left as it was.
+func TestClockOK(t *testing.T) {
+	dir := t.TempDir()
+	t0 := time.Date(2027, 3, 1, 12, 0, 0, 0, time.UTC)
+	if ok, err := ClockOK(dir, t0); err == nil || ok {
+		t.Fatalf("no record: %v %v", ok, err)
+	}
+	CheckClock(dir, t0)
+	before, _ := os.ReadFile(filepath.Join(dir, "clock.json"))
+	for _, c := range []struct {
+		now  time.Time
+		want bool
+	}{{t0, true}, {t0.Add(ClockJump), true}, {t0.Add(-time.Millisecond), false}, {t0.Add(ClockJump + time.Millisecond), false}} {
+		if ok, err := ClockOK(dir, c.now); err != nil || ok != c.want {
+			t.Errorf("ClockOK(%v) = %v, %v; want %v", c.now, ok, err, c.want)
+		}
+	}
+	if after, _ := os.ReadFile(filepath.Join(dir, "clock.json")); !bytes.Equal(before, after) {
+		t.Error("ClockOK wrote the record")
+	}
+	CheckClock(dir, t0.Add(-time.Hour)) // a step: paused until accepted
+	if ok, err := ClockOK(dir, t0.Add(time.Minute)); err != nil || ok {
+		t.Errorf("during a pause: %v %v", ok, err)
+	}
+}

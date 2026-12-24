@@ -60,16 +60,52 @@ func (m *Machine) cancel(ctx context.Context, rs []*req, p core.Pending, rep *Re
 		}
 		host = true
 	}
-	start, _, ok := slotenc.Parse(r.d.Slot)
-	if r.State != Booked || !ok || !p.At.Before(start) {
+	switch err := m.begin(r, p.At, host); {
+	case errors.Is(err, ErrNotBooked), errors.Is(err, ErrStarted):
 		rep.drop("state") // a repeat (also in cancelling), or too late
 		return nil
-	}
-	r.State, r.d.CancelMS, r.d.CancelHost = Cancelling, m.Now().UnixMilli(), host
-	if err := m.save(r); err != nil {
+	case err != nil:
 		return err
 	}
 	return m.removeEvent(ctx, r, rep)
+}
+
+// The refusals of a cancel (design 3.5 step 5).
+var (
+	ErrNotBooked = errors.New("only a booked request can be cancelled")
+	ErrStarted   = errors.New("the booking has started")
+)
+
+// begin starts a cancel: only from booked and before the start, as of at;
+// cancelling is written first.
+func (m *Machine) begin(r *req, at time.Time, host bool) error {
+	start, _, ok := slotenc.Parse(r.d.Slot)
+	switch {
+	case r.State != Booked:
+		return ErrNotBooked
+	case !ok || !at.Before(start):
+		return ErrStarted
+	}
+	r.State, r.d.CancelMS, r.d.CancelHost = Cancelling, m.Now().UnixMilli(), host
+	return m.save(r)
+}
+
+// CancelRequest is the operator's cancel of one booking (`anarchy cancel
+// --request`, design 3.16), run under core's lock: the rule of a cancel
+// link, as of now, recorded as a host cancel (the guest is told the host
+// cancelled; a failure mail goes to the tenant). It only writes
+// cancelling: core's next turn of the tenant removes the event and marks
+// the mails due, as for a cancel resumed after a crash.
+func (m *Machine) CancelRequest(id string) error {
+	r, err := m.Store.Load(id)
+	if err != nil {
+		return err
+	}
+	x, err := decode(r)
+	if err != nil {
+		return err
+	}
+	return m.begin(x, m.Now(), true)
 }
 
 // removeEvent removes the event of a request in cancelling (also when it

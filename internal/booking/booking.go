@@ -146,15 +146,23 @@ func loadAll(store *core.Store) ([]*req, error) {
 		if err != nil {
 			return nil, err // never act on a partial view of the tenant
 		}
-		var d Data
-		dec := json.NewDecoder(bytes.NewReader(r.Data))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&d); err != nil {
-			return nil, fmt.Errorf("request %s: malformed booking data", id)
+		x, err := decode(r)
+		if err != nil {
+			return nil, err
 		}
-		rs = append(rs, &req{r, d})
+		rs = append(rs, x)
 	}
 	return rs, nil
+}
+
+func decode(r *core.Request) (*req, error) {
+	var d Data
+	dec := json.NewDecoder(bytes.NewReader(r.Data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&d); err != nil {
+		return nil, fmt.Errorf("request %s: malformed booking data", r.ID)
+	}
+	return &req{r, d}, nil
 }
 
 func (m *Machine) save(r *req) error { return saveReq(m.Store, r) }

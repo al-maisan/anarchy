@@ -45,6 +45,10 @@ refused 2 "unknown subcommand" 0 " check"
 refused 2 "unknown subcommand" 0 "check;id"
 refused 2 "unknown subcommand" 0 "resume;id"
 refused 2 "unknown subcommand" 0 migrates
+refused 2 "unknown subcommand" 0 cancels
+refused 2 "unknown subcommand" 0 "cancel --request x"
+refused 2 "unknown subcommand" 0 Cancel
+refused 2 "run as root" 1000 cancel --request x
 
 # A known subcommand starts the unit with its fixed options and the
 # arguments unchanged (no shell), and its exit code comes back.
@@ -73,7 +77,7 @@ if [ "$code" != 7 ] || [ "$(cat "$log")" != "$want" ] || [ -e x ] || [ -e "$tmp/
 fi
 
 # The other allowed subcommands reach the unit the same way.
-for sub in resume migrate; do
+for sub in resume migrate cancel; do
 	: >"$log"
 	code=0
 	PATH="$tmp/bin:$PATH" STUB_UID=0 STUB_LOG=$log "$ctl" "$sub" --x || code=$?
