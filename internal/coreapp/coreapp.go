@@ -308,8 +308,15 @@ func (a *App) turn(ctx context.Context, t *Tenant, es []core.Pending) error {
 	// New bookings stop under any pause reason, moves under those that
 	// also hide the slots (design 3.18).
 	paused := st.paused()
+	// The share cap at confirm needs the slot list of the last refresh;
+	// without one (a paused refresh, a broken list) it is not checked
+	// there; the push checks it at the next good refresh.
+	var free []string // nil: no slot list
+	if st.Pause == "" {
+		free, _ = st.Slots.Expand() // nil when broken
+	}
 	m := booking.Machine{T: t.Book, Store: store, Cal: t.Cal, Now: a.Now, NewID: a.NewID, Done: a.intake.Done,
-		Off: len(paused) > 0, NoMove: !syncapi.Moves(paused), Guard: a.shared}
+		Off: len(paused) > 0, NoMove: !syncapi.Moves(paused), Free: free, Guard: a.shared}
 	rep, err := m.Turn(ctx, es)
 	for _, al := range rep.Alerts {
 		fmt.Fprintf(a.Log, "anarchy core: %s: alert %s\n", a.label(t), al)
@@ -623,8 +630,7 @@ func (a *App) limits(t *Tenant, st *tenantState, s booking.Summary) error {
 	if err != nil {
 		return err
 	}
-	set := &t.Settings
-	if booking.BookingsCapped(s, len(free), set.BookingSharePercent, set.BookingsPerDay, set.BookingsPerWeek) {
+	if booking.BookingsCapped(s, free, t.Book.Caps) {
 		rs = append(rs, "bookings_cap")
 	}
 	sort.Strings(rs)

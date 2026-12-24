@@ -184,7 +184,8 @@ func coreTenant(m *config.Main, cr *config.Credentials, ct config.Tenant) *corea
 		MoveNotice:      s.MoveNoticeOrMin().D(),
 		Masters:         keys.Masters(cr.Masters),
 		Epoch:           cr.Current,
-		Caps:            booking.Caps{ConfirmsPerAddressDay: s.ConfirmsPerAddressDay, FutureBookingsPerAddress: s.FutureBookingsPerAddress},
+		Caps: booking.Caps{ConfirmsPerAddressDay: s.ConfirmsPerAddressDay, FutureBookingsPerAddress: s.FutureBookingsPerAddress,
+			SharePercent: s.BookingSharePercent, PerDay: s.BookingsPerDay, PerWeek: s.BookingsPerWeek},
 	}
 	return t
 }

@@ -153,11 +153,14 @@ func newRig(t *testing.T) *rig {
 			Params:          slots.Params{Loc: time.UTC, Days: days, Slot: 30 * time.Minute, Buffer: 10 * time.Minute, MinNotice: time.Hour, Horizon: 7 * 24 * time.Hour},
 			ConfirmLifetime: 30 * time.Minute, VideoTemplate: "https://video.example.org/{room}",
 			Masters: keys.Masters{1: make([]byte, 32), 2: append(make([]byte, 31), 1)}, Epoch: 2,
-			Caps: Caps{ConfirmsPerAddressDay: 3, FutureBookingsPerAddress: 2}},
+			Caps: Caps{ConfirmsPerAddressDay: 3, FutureBookingsPerAddress: 2, SharePercent: 50, PerDay: 10, PerWeek: 30}},
 		Store: st, Cal: g.cal,
 		Now:   func() time.Time { return g.now },
 		NewID: keys.NewRequestID,
 		Done:  func(h string) error { g.done = append(g.done, h); return nil },
+	}
+	for _, s := range slots.Free(g.m.T.Params, t0, nil) {
+		g.m.Free = append(g.m.Free, slotenc.ID(s, g.m.T.Params.Slot))
 	}
 	return g
 }

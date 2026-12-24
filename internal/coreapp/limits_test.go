@@ -240,7 +240,7 @@ func TestPauseReasons(t *testing.T) {
 
 	// Booking caps: one new booking a day.
 	g = newRig(t)
-	g.app.Tenants[0].Settings.BookingsPerDay = 1
+	g.app.Tenants[0].Book.Caps.PerDay = 1
 	g.run(t)
 	g.bookFirst(t, "a@example.net")
 	m := confirmRe.FindStringSubmatch(g.relay.mails[0])
@@ -417,5 +417,44 @@ func TestPausedOneList(t *testing.T) {
 	}
 	if p := (&tenantState{}).paused(); len(p) != 0 {
 		t.Errorf("nothing set: %v", p)
+	}
+}
+
+// A refresh paused with no_expand leaves no slot list: a confirm is not
+// refused by the share cap then (it would refuse every confirm while one
+// future booking exists); the push checks the share at the next refresh.
+func TestShareCapWithoutSlots(t *testing.T) {
+	g := newRig(t)
+	g.run(t)
+	_, enc, _ := g.data(t)
+	ids, _ := enc.Expand()
+	a := g.bookVia(t, ids[len(ids)/2], "a@example.net")
+	if r, _ := mustStore(t, g).Load(a); r.State != booking.Booked {
+		t.Fatalf("first booking: %s", r.State)
+	}
+	nonce, _ := syncapi.NewNonce()
+	bid, _ := keys.NewRequestID()
+	if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeBook, Tenant: anna, Nonce: nonce, ID: bid, Slot: ids[len(ids)/2+4], Name: "Guest", Email: "b@example.net"}); err != nil {
+		t.Fatal(err)
+	}
+	n := len(g.relay.mails)
+	g.now = g.now.Add(time.Second)
+	g.run(t)
+	m := confirmRe.FindStringSubmatch(g.relay.mails[n])
+	g.app.Tenants[0].Cal = noExpand{g.cal}
+	g.now = g.now.Add(6 * time.Minute) // the refresh is due: paused, no slots
+	g.run(t)
+	if p := g.paused(t); !strings.Contains(p, "no_expand") {
+		t.Fatalf("paused %q", p)
+	}
+	g.app.Tenants[0].Cal = g.cal
+	nonce, _ = syncapi.NewNonce()
+	if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeConfirm, Tenant: anna, Nonce: nonce, Token: m[1]}); err != nil {
+		t.Fatal(err)
+	}
+	g.now = g.now.Add(time.Second) // within the refresh time: the turn sees the paused state
+	g.run(t)
+	if r, _ := mustStore(t, g).Load(strings.SplitN(m[1], ".", 2)[0]); r.State != booking.Booked {
+		t.Errorf("confirm under no_expand: %s", r.State)
 	}
 }

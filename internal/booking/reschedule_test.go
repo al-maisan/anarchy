@@ -754,7 +754,7 @@ func TestMoveCounts(t *testing.T) {
 	}
 	r = g.moving(t, c, r, slotB)
 	during, _ := Summarize(g.m.Store, g.now)
-	if during != before || during.NewDay != 1 || during.NewWeek != 1 || during.Future != 1 {
+	if !sameCounts(during, before) || !during.slots[slotA] || !during.slots[slotB] || during.NewDay != 1 || during.NewWeek != 1 || during.Future != 1 {
 		t.Errorf("during the move %+v, before %+v", during, before)
 	}
 	if !held(r, g.now) {
@@ -775,7 +775,7 @@ func TestMoveCounts(t *testing.T) {
 	c.badGet = ""
 	g.turn(t)
 	g.wantMoved(t, r, slotB, 1, 1)
-	if after, _ := Summarize(g.m.Store, g.now); after != before {
+	if after, _ := Summarize(g.m.Store, g.now); !sameCounts(after, before) || !after.slots[slotB] || after.slots[slotA] {
 		t.Errorf("after the move %+v, before %+v", after, before)
 	}
 }

@@ -120,6 +120,7 @@ type Machine struct {
 	Done   func(hash string) error // deletes an intake copy (core.Intake.Done)
 	Off    bool                    // new bookings off: the page is paused (design 3.18)
 	NoMove bool                    // new moves off too: paused for a reason that stops moves (design 3.18)
+	Free   []string                // the slots offered at the last refresh, nil without a slot list (the booking caps at confirm)
 	Guard  Guard                   // the never-mail list and the service-wide address count
 }
 
@@ -388,6 +389,13 @@ func (m *Machine) confirm(ctx context.Context, rs []*req, p core.Pending, rep *R
 	}
 	switch r.State {
 	case ConfirmSent:
+		if reason := m.overCap(rs, r, p.At); reason != "" {
+			r.State = Failed
+			due(&r.d, MailFailed)
+			rep.Failed++
+			rep.drop(reason)
+			return m.save(r)
+		}
 		r.State, r.d.ConfirmMS = Confirmed, p.At.UnixMilli()
 		if err := m.save(r); err != nil {
 			return err

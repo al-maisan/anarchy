@@ -4,6 +4,8 @@ package booking
 
 import (
 	"fmt"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -341,7 +343,7 @@ func TestSummarize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s != (Summary{ConfirmMails: 1, Mails: 2, NewDay: 1, NewWeek: 1, Future: 1}) {
+	if s.ConfirmMails != 1 || s.Mails != 2 || s.NewDay != 1 || s.NewWeek != 1 || s.Future != 1 || len(s.slots) != 1 || !s.slots[slotA] {
 		t.Errorf("summary %+v", s)
 	}
 	if s, _ = Summarize(g.m.Store, t0.Add(2*day)); s.NewDay != 0 || s.NewWeek != 1 || s.Future != 0 || s.Mails != 0 {
@@ -350,10 +352,163 @@ func TestSummarize(t *testing.T) {
 	if s, _ = Summarize(g.m.Store, t0.Add(week)); s.NewWeek != 0 {
 		t.Errorf("a week later %+v", s)
 	}
-	if !BookingsCapped(Summary{Future: 1}, 1, 50, 10, 30) || BookingsCapped(Summary{Future: 1}, 2, 50, 10, 30) ||
-		!BookingsCapped(Summary{NewDay: 10}, 100, 50, 10, 30) || !BookingsCapped(Summary{NewWeek: 30}, 100, 50, 10, 30) ||
-		BookingsCapped(Summary{}, 0, 50, 10, 30) {
+	c := Caps{SharePercent: 50, PerDay: 10, PerWeek: 30}
+	free := func(n int) []string { return []string{slotN(1), slotN(2), slotN(3)}[:n] }
+	if !BookingsCapped(Summary{Future: 1}, free(1), c) || BookingsCapped(Summary{Future: 1}, free(2), c) ||
+		!BookingsCapped(Summary{NewDay: 10}, free(3), c) || BookingsCapped(Summary{NewDay: 9}, free(3), c) ||
+		!BookingsCapped(Summary{NewWeek: 30}, free(3), c) || BookingsCapped(Summary{NewWeek: 29}, free(3), c) ||
+		BookingsCapped(Summary{}, nil, c) || !BookingsCapped(Summary{Future: 1}, []string{}, c) ||
+		BookingsCapped(Summary{Future: 1}, nil, c) || !BookingsCapped(Summary{Future: 1, NewDay: 10}, nil, c) ||
+		!BookingsCapped(Summary{Future: 1, NewWeek: 30}, nil, c) {
 		t.Error("booking caps")
+	}
+	// A slot still offered that a counted booking holds is counted once:
+	// one booking of two slots is half.
+	if !BookingsCapped(Summary{Future: 1, slots: map[string]bool{slotN(1): true}}, free(2), c) {
+		t.Error("held slot counted twice")
+	}
+}
+
+// sameCounts: two summaries hold the same counts (their slots aside).
+func sameCounts(a, b Summary) bool {
+	a.slots, b.slots = nil, nil
+	return reflect.DeepEqual(a, b)
+}
+
+// stateOf turns r into state, confirmed at confirmed (a cancel begun now).
+func (g *rig) stateOf(t *testing.T, r *req, state string, confirmed time.Time) {
+	t.Helper()
+	r.State, r.d.ConfirmMS, r.d.CancelMS = state, confirmed.UnixMilli(), g.now.UnixMilli()
+	if state == Rescheduling { // a move under way, its target ahead and offered
+		r.d.Move = &Move{From: r.d.Slot, To: slotN(6), StartedMS: g.now.UnixMilli()}
+	}
+	if err := g.m.save(r); err != nil {
+		t.Fatal(err)
+	}
+}
+
+var (
+	counted   = []string{Confirmed, Booking, Booked, Cancelling, Rescheduling}
+	uncounted = []string{New, ConfirmSent, Expired, Taken, Failed, Cancelled}
+)
+
+// Design 3.13 (b): confirmed, booking, booked and cancelling count towards
+// the summary (per-tenant caps), the per-address limit at intake and
+// retention; the other states do not. Future means the slot is ahead.
+func TestCapsStates(t *testing.T) {
+	for _, st := range append(append([]string{}, counted...), uncounted...) {
+		want := 0
+		if counts(st) {
+			want = 1
+		}
+		if (want == 1) != slices.Contains(counted, st) {
+			t.Fatalf("%s: counts %v", st, want == 1)
+		}
+		g := newRig(t)
+		r := g.request(t, "guest@example.net", slotN(0))
+		g.stateOf(t, r, st, t0)
+		s, err := Summarize(g.m.Store, g.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.Future != want || s.NewDay != want || s.NewWeek != want || s.slots[slotN(0)] != (want == 1) {
+			t.Errorf("%s: summary %+v", st, s)
+		}
+		// The slot has started: no longer future (a move's target still
+		// is), still of the week.
+		after := 0
+		if st == Rescheduling {
+			after = 1
+		}
+		if s, _ := Summarize(g.m.Store, time.Date(2027, 1, 5, 8, 1, 0, 0, time.UTC)); s.Future != after || s.NewDay != 0 || s.NewWeek != want {
+			t.Errorf("%s after the start: %+v", st, s)
+		}
+		if held(r, g.now) != (want == 1) || held(r, t0.Add(week)) {
+			t.Errorf("%s: held %v", st, held(r, g.now))
+		}
+		// Intake: one future booking per address (CalDAV down, so the
+		// turn leaves r where it is).
+		g.m.T.Caps.FutureBookingsPerAddress = 1
+		g.cal.down = true
+		rep := g.bookAt(t, "Guest+x@example.net", slotN(4))
+		if rep.Dropped["address_future"] != want || rep.Added != 1-want {
+			t.Errorf("%s: intake %+v", st, rep)
+		}
+	}
+}
+
+// Design 3.13 (b): the caps are checked again at confirm time; a request
+// in a counted state holds each cap, one in another state none. Over a cap
+// the confirm fails with the "not booked" mail; nothing is written.
+func TestCapsAtConfirm(t *testing.T) {
+	for _, c := range []struct {
+		cap    string
+		reason string
+		set    func(g *rig, a *req)
+	}{
+		{"address", "address_future", func(g *rig, a *req) {
+			g.m.T.Caps.FutureBookingsPerAddress = 1
+			a.d.Email = "Guest+old@example.net"
+		}},
+		{"day", "bookings_cap", func(g *rig, a *req) { g.m.T.Caps.PerDay = 1 }},
+		{"week", "bookings_cap", func(g *rig, a *req) {
+			g.m.T.Caps.PerWeek = 1                         // the day cap (10) is not reached
+			a.d.ConfirmMS = t0.Add(-time.Hour).UnixMilli() // within the confirm deadline: a confirmed one still waits
+		}},
+		{"share", "bookings_cap", func(g *rig, a *req) { g.m.Free = []string{slotN(0), slotN(2)} }}, // a's slot is still offered
+	} {
+		for _, st := range append(append([]string{}, counted...), uncounted...) {
+			g := newRig(t)
+			a := g.request(t, "other@example.net", slotN(0))
+			b := g.request(t, "guest@example.net", slotN(2))
+			g.stateOf(t, a, st, t0)
+			c.set(g, a)
+			if err := g.m.save(a); err != nil {
+				t.Fatal(err)
+			}
+			g.cal.down = true // a waits where it is; b, if let through, waits as confirmed
+			puts := g.cal.puts
+			rep := g.turn(t, g.confirmEntry(t, b))
+			b = g.byEmail(t, "guest@example.net")
+			if counts(st) {
+				wantState(t, b, Failed, MailFailed)
+				if rep.Dropped[c.reason] != 1 || rep.Failed != 1 || rep.Confirmed != 0 || g.cal.puts != puts {
+					t.Errorf("%s cap, %s: %+v", c.cap, st, rep)
+				}
+				continue
+			}
+			wantState(t, b, Confirmed)
+			if len(rep.Dropped) != 0 || rep.Confirmed != 1 {
+				t.Errorf("%s cap, %s: %+v", c.cap, st, rep)
+			}
+		}
+	}
+}
+
+// Up to a cap a confirm goes through: the one that reaches it books, the
+// next fails; the confirming request does not count itself.
+func TestCapsAtConfirmEdge(t *testing.T) {
+	g := newRig(t)
+	g.m.T.Caps.PerDay = 2
+	a := g.request(t, "a@example.net", slotN(0))
+	g.stateOf(t, a, Booked, t0)
+	b := g.request(t, "b@example.net", slotN(2))
+	if rep := g.turn(t, g.confirmEntry(t, b)); rep.Booked != 1 {
+		t.Errorf("second of the day: %+v", rep)
+	}
+	c := g.request(t, "c@example.net", slotN(4))
+	if rep := g.turn(t, g.confirmEntry(t, c)); rep.Dropped["bookings_cap"] != 1 || rep.Booked != 0 {
+		t.Errorf("third of the day: %+v", rep)
+	}
+	wantState(t, g.byEmail(t, "c@example.net"), Failed, MailFailed)
+
+	g = newRig(t)
+	g.m.T.Caps.FutureBookingsPerAddress = 2
+	a = g.request(t, "a@example.net", slotN(0))
+	g.stateOf(t, a, Booked, t0)
+	b = g.request(t, "A+b@example.net", slotN(2))
+	if rep := g.turn(t, g.confirmEntry(t, b)); rep.Booked != 1 {
+		t.Errorf("second of the address: %+v", rep)
 	}
 }
 
@@ -370,5 +525,46 @@ func TestCountSend(t *testing.T) {
 	}
 	if len(d.Counted) != maxCounts {
 		t.Errorf("%d counts", len(d.Counted))
+	}
+}
+
+// A move's target is held, not free: one moving booking of two offered
+// slots (its target and one more) is half.
+func TestCapsMoveTarget(t *testing.T) {
+	g := newRig(t)
+	r := g.request(t, "guest@example.net", slotN(0))
+	g.stateOf(t, r, Rescheduling, t0)
+	s := summarize(g.all(t), g.now)
+	if s.Future != 1 || !s.slots[slotN(6)] || !BookingsCapped(s, []string{slotN(6), slotN(2)}, Caps{SharePercent: 50, PerDay: 10, PerWeek: 30}) {
+		t.Errorf("move target counted as free: %+v", s)
+	}
+}
+
+// A counted request whose slot (or a move's target) cannot be read is a
+// future booking: it cannot be dated, so it counts (fail closed); in a
+// state that does not count it stays out.
+func TestCapsUnreadableSlot(t *testing.T) {
+	past := time.Date(2027, 1, 5, 8, 1, 0, 0, time.UTC) // slotN(0) has started
+	for _, c := range []struct {
+		state, slot, to string
+		want            int
+	}{
+		{Booked, "junk", "", 1}, {Cancelling, "2027-01-05T09:00Z/31x", "", 1}, {Rescheduling, slotN(0), "junk", 1},
+		{Rescheduling, "junk", slotN(0), 1}, {Booked, slotN(0), "", 0}, {Taken, "junk", "", 0},
+	} {
+		g := newRig(t)
+		r := g.request(t, "guest@example.net", slotN(0))
+		g.stateOf(t, r, c.state, t0)
+		r.d.Slot = c.slot
+		if c.to != "" {
+			r.d.Move.To = c.to
+		}
+		if err := g.m.save(r); err != nil {
+			t.Fatal(err)
+		}
+		rs := g.all(t)
+		if s := summarize(rs, past); s.Future != c.want || addressFuture(rs, "guest@example.net", past) != c.want {
+			t.Errorf("%s slot %q to %q: future %d", c.state, c.slot, c.to, s.Future)
+		}
 	}
 }

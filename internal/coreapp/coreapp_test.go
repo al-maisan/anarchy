@@ -186,7 +186,7 @@ func newRig(t *testing.T) *rig {
 		Busy: anna + "/calendar", Bookings: anna + "/bookings",
 		Params:          slots.Params{Loc: time.UTC, Days: days, Slot: 30 * time.Minute, MinNotice: time.Hour, Horizon: 2 * 24 * time.Hour},
 		ConfirmLifetime: 30 * time.Minute, Masters: keys.Masters{1: make([]byte, 32)}, Epoch: 1,
-		Caps: booking.Caps{ConfirmsPerAddressDay: 3, FutureBookingsPerAddress: 2}}}
+		Caps: booking.Caps{ConfirmsPerAddressDay: 3, FutureBookingsPerAddress: 2, SharePercent: 50, PerDay: 10, PerWeek: 30}}}
 	broken := &Tenant{Name: "bob-a1b2c3", Err: errors.New("bad file")}
 	g.app = &App{StateDir: dir, BaseURL: "https://book.example.org", Host: "book.example.org", IDDomain: "mail.example.org", Refresh: 5 * time.Minute,
 		Quota: 150, Retain: booking.Retention{Requests: 30 * 24 * time.Hour, Unconfirmed: 2 * 24 * time.Hour},

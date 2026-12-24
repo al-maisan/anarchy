@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/al-maisan/anarchy/internal/booking"
 	"github.com/al-maisan/anarchy/internal/buildinfo"
 	"github.com/al-maisan/anarchy/internal/config"
 	"github.com/al-maisan/anarchy/internal/core"
@@ -169,6 +170,10 @@ func TestCoreTenant(t *testing.T) {
 	if good.Err != nil || good.Book.Busy != "anna-k7q2x9/calendar" || good.Book.Bookings != "anna-k7q2x9/bookings" ||
 		good.Book.Epoch != 1 || good.Book.Sender != "booking@example.org" || good.Book.Params.Loc.String() != "Europe/Berlin" {
 		t.Errorf("tenant %+v", good.Book)
+	}
+	if s := ts[0].Settings; good.Book.Caps != (booking.Caps{ConfirmsPerAddressDay: s.ConfirmsPerAddressDay, FutureBookingsPerAddress: s.FutureBookingsPerAddress,
+		SharePercent: s.BookingSharePercent, PerDay: s.BookingsPerDay, PerWeek: s.BookingsPerWeek}) || good.Book.Caps.PerWeek == 0 {
+		t.Errorf("caps %+v", good.Book.Caps)
 	}
 	delete(cr.Service, "anna-k7q2x9")
 	if bad := coreTenant(m, cr, ts[0]); bad.Err == nil || !strings.Contains(bad.Err.Error(), "no service password") {

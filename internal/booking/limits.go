@@ -35,10 +35,51 @@ var bigProviders = map[string]bool{
 	"gmx.de": true, "gmx.net": true, "web.de": true, "t-online.de": true, "aol.com": true,
 }
 
-// Caps are a tenant's limits on new requests (design 3.20).
+// Caps are a tenant's limits on new requests and its booking caps (design
+// 3.20).
 type Caps struct {
 	ConfirmsPerAddressDay    int // new requests (each one confirm mail) per address per day
 	FutureBookingsPerAddress int // bookings per address whose slot has not started
+	SharePercent             int // future bookings as a share of the slots in the horizon
+	PerDay, PerWeek          int // bookings confirmed in the last day / week
+}
+
+// counts: a request in this state counts towards the per-address and the
+// per-tenant booking caps (design 3.13 (b)). The one place that says so.
+func counts(state string) bool {
+	switch state {
+	case Confirmed, Booking, Booked, Cancelling, Rescheduling:
+		return true
+	}
+	return false
+}
+
+// future: a counted request whose slot has not started at at (during a
+// move: one of its two slots, notStarted), or one that cannot be dated
+// (fail closed).
+func future(r *req, at time.Time) bool {
+	return counts(r.State) && (unreadable(r) || notStarted(r, at))
+}
+
+// unreadable: the request's slot, or a move's target, cannot be read.
+func unreadable(r *req) bool {
+	_, _, ok := slotenc.Parse(r.d.Slot)
+	if r.d.Move != nil {
+		_, _, okTo := slotenc.Parse(r.d.Move.To)
+		ok = ok && okTo
+	}
+	return !ok
+}
+
+// addressFuture is the number of future bookings of an address key.
+func addressFuture(rs []*req, key string, at time.Time) int {
+	n := 0
+	for _, r := range rs {
+		if future(r, at) && fields.AddressKey(r.d.Email) == key {
+			n++
+		}
+	}
+	return n
 }
 
 // Count is one counted send of a mail: the relay took it or the outcome
@@ -78,9 +119,10 @@ var ErrNoMailFull = errors.New("never-mail list is full")
 
 // Summary is what a tenant's request files say about the limits.
 type Summary struct {
-	ConfirmMails, Mails int // counted sends in the last day
-	NewDay, NewWeek     int // bookings confirmed in the last day / week
-	Future              int // bookings (also those being written) whose slot has not started
+	ConfirmMails, Mails int             // counted sends in the last day
+	NewDay, NewWeek     int             // counted bookings confirmed in the last day / week
+	Future              int             // counted bookings whose slot has not started
+	slots               map[string]bool // their slots: one still offered is not also counted as free
 }
 
 // Summarize reads a tenant's requests for the limits.
@@ -89,7 +131,11 @@ func Summarize(store *core.Store, now time.Time) (Summary, error) {
 	if err != nil {
 		return Summary{}, err
 	}
-	var s Summary
+	return summarize(rs, now), nil
+}
+
+func summarize(rs []*req, now time.Time) Summary {
+	s := Summary{slots: map[string]bool{}}
 	for _, r := range rs {
 		for _, c := range r.d.Counted {
 			if now.Sub(time.UnixMilli(c.MS)) < day {
@@ -99,7 +145,7 @@ func Summarize(store *core.Store, now time.Time) (Summary, error) {
 				}
 			}
 		}
-		if !isBooking(r) {
+		if !counts(r.State) {
 			continue
 		}
 		if age := now.Sub(time.UnixMilli(r.d.ConfirmMS)); age < week {
@@ -108,17 +154,15 @@ func Summarize(store *core.Store, now time.Time) (Summary, error) {
 				s.NewDay++
 			}
 		}
-		if notStarted(r, now) {
+		if future(r, now) {
 			s.Future++
+			s.slots[r.d.Slot] = true
+			if r.d.Move != nil {
+				s.slots[r.d.Move.To] = true // a move's target is held too, not free
+			}
 		}
 	}
-	return s, nil
-}
-
-// isBooking: the request is a booking the caps count: being written, booked
-// or being moved (a move is still one booking, design 3.19).
-func isBooking(r *req) bool {
-	return r.State == Booking || r.State == Booked || r.State == Rescheduling
+	return s
 }
 
 // notStarted: the request's slot has not started as of now; during a move,
@@ -138,14 +182,14 @@ func notStarted(r *req, now time.Time) bool {
 
 // held: the limits still count the request (Summarize), so retention keeps
 // its file: a counted send in the last day, or a booking confirmed in the
-// last week.
+// last week in a state the caps count.
 func held(r *req, now time.Time) bool {
 	for _, c := range r.d.Counted {
 		if now.Sub(time.UnixMilli(c.MS)) < day {
 			return true
 		}
 	}
-	return isBooking(r) && now.Sub(time.UnixMilli(r.d.ConfirmMS)) < week
+	return counts(r.State) && now.Sub(time.UnixMilli(r.d.ConfirmMS)) < week
 }
 
 // Budget holds the four mail budgets of one run (design 3.18), checked at
@@ -221,10 +265,32 @@ func (b *Budget) Reasons(tenant string) []string {
 }
 
 // BookingsCapped: a tenant's booking caps are reached (design 3.20): the
-// share of the slots in the horizon (free counts the slots still offered),
-// or the new bookings of the last day or week.
-func BookingsCapped(s Summary, free, sharePercent, perDay, perWeek int) bool {
-	return (s.Future > 0 && s.Future*100 >= sharePercent*(s.Future+free)) || s.NewDay >= perDay || s.NewWeek >= perWeek
+// share of the slots in the horizon (free are the slots still offered; one
+// a counted booking holds is counted once), or the new bookings of the
+// last day or week. free nil: there is no slot list (a paused refresh), so
+// the share is not checked; an empty list is a full horizon.
+func BookingsCapped(s Summary, free []string, c Caps) bool {
+	n := 0
+	for _, f := range free {
+		if !s.slots[f] {
+			n++
+		}
+	}
+	share := free != nil && s.Future > 0 && s.Future*100 >= c.SharePercent*(s.Future+n)
+	return share || s.NewDay >= c.PerDay || s.NewWeek >= c.PerWeek
+}
+
+// overCap checks a confirm against the booking caps again (design 3.13
+// (b)) and returns the reason to refuse it, or "". r is not confirmed yet,
+// so it does not count itself.
+func (m *Machine) overCap(rs []*req, r *req, at time.Time) string {
+	switch {
+	case addressFuture(rs, fields.AddressKey(r.d.Email), at) >= m.T.Caps.FutureBookingsPerAddress:
+		return "address_future"
+	case BookingsCapped(summarize(rs, at), m.Free, m.T.Caps):
+		return "bookings_cap"
+	}
+	return ""
 }
 
 // limit checks a new request against the limits on new requests (design
@@ -238,17 +304,12 @@ func (m *Machine) limit(rs []*req, addr string, at time.Time) string {
 	}
 	key := fields.AddressKey(addr)
 	domain := key[strings.LastIndexByte(key, '@')+1:]
-	var sameDay, future, sameDomain int
+	var sameDay, sameDomain int
 	for _, r := range rs {
 		k := fields.AddressKey(r.d.Email)
 		recent := at.Sub(time.UnixMilli(r.IntakeMS)) < day
-		if k == key {
-			if recent {
-				sameDay++
-			}
-			if (r.State == Confirmed || isBooking(r)) && notStarted(r, at) {
-				future++
-			}
+		if recent && k == key {
+			sameDay++
 		}
 		if recent && k[strings.LastIndexByte(k, '@')+1:] == domain {
 			sameDomain++
@@ -257,7 +318,7 @@ func (m *Machine) limit(rs []*req, addr string, at time.Time) string {
 	switch {
 	case sameDay >= m.T.Caps.ConfirmsPerAddressDay:
 		return "address_day"
-	case future >= m.T.Caps.FutureBookingsPerAddress:
+	case addressFuture(rs, key, at) >= m.T.Caps.FutureBookingsPerAddress:
 		return "address_future"
 	case !bigProviders[domain] && sameDomain >= DomainDay:
 		return "domain_day"
