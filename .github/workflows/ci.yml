@@ -157,7 +157,10 @@ jobs:
 
   # Integration tests against a throwaway Radicale (design 6): the pinned
   # version (scripts/radicale/requirements.txt, installed by hash), the
-  # shipped rights file, synthetic users, 127.0.0.1 only. No secret.
+  # shipped rights file, synthetic users, 127.0.0.1 only. No secret. Then
+  # the CLI under the full sandbox (#22): scripts/cli-sandbox-test.sh
+  # installs the examples on the runner and runs `anarchyctl check` as root
+  # against the same Radicale.
   radicale:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
@@ -176,7 +179,9 @@ jobs:
             ~/go/pkg/mod
           key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
           restore-keys: go-${{ runner.os }}-
-      - run: make radicale
+      - run: sudo apt-get install -y --no-install-recommends nftables
+      - run: make build
+      - run: CLI_SANDBOX=1 make radicale
 
   # The web app in the runner's Chrome against a real anarchy-api (design
   # 3.2). Chrome's own sandbox needs user namespaces, which the runner's
