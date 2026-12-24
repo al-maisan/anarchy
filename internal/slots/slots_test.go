@@ -224,7 +224,7 @@ func TestRefresh(t *testing.T) {
 	now := local(t, z, 2026, 12, 20, 12, 0)
 	booked := caldav.Event{UID: "b1", Start: time.Date(2026, 12, 21, 8, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 21, 8, 30, 0, 0, time.UTC)}
 	busy := caldav.Event{UID: "c1", Start: time.Date(2026, 12, 22, 8, 0, 0, 0, time.UTC), End: time.Date(2026, 12, 22, 8, 30, 0, 0, time.UTC)}
-	enc, seen, reason, err := Refresh(context.Background(), fakeQuerier{"a/calendar": {evs: []caldav.Event{busy}}, "a/bookings": {evs: []caldav.Event{booked}}}, "a/calendar", "a/bookings", p, now)
+	enc, seen, reason, err := Refresh(context.Background(), fakeQuerier{"a/calendar": {evs: []caldav.Event{busy}}, "a/bookings": {evs: []caldav.Event{booked}}}, "a/calendar", "a/bookings", p, now, nil)
 	if got, _ := enc.Expand(); err != nil || reason != "" || len(got) != 1 || got[0] != "2026-12-21T08:30Z/30" {
 		t.Fatalf("got %v %q %v", got, reason, err)
 	}
@@ -232,19 +232,25 @@ func TestRefresh(t *testing.T) {
 	if len(seen) != 1 || !seen["b1"] {
 		t.Errorf("seen %v, want only the bookings' UID b1", seen)
 	}
+	// A held slot (the target of a move) is busy too.
+	held := []Interval{{time.Date(2026, 12, 21, 8, 30, 0, 0, time.UTC), time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)}}
+	enc, _, _, _ = Refresh(context.Background(), fakeQuerier{"a/calendar": {evs: []caldav.Event{busy}}, "a/bookings": {evs: []caldav.Event{booked}}}, "a/calendar", "a/bookings", p, now, held)
+	if got, _ := enc.Expand(); len(got) != 0 {
+		t.Errorf("held slot offered: %v", got)
+	}
 	for _, c := range []string{"a/calendar", "a/bookings"} {
 		q := fakeQuerier{"a/calendar": {}, "a/bookings": {}}
 		q[c] = struct {
 			evs []caldav.Event
 			err error
 		}{nil, caldav.ErrNotExpanded}
-		enc, _, reason, err := Refresh(context.Background(), q, "a/calendar", "a/bookings", p, now)
+		enc, _, reason, err := Refresh(context.Background(), q, "a/calendar", "a/bookings", p, now, nil)
 		if got, _ := enc.Expand(); !errors.Is(err, caldav.ErrNotExpanded) || reason != PauseNoExpand || len(got) != 0 {
 			t.Errorf("%s not expanded: %v %q %v", c, got, reason, err)
 		}
 	}
 	q := fakeQuerier{"a/calendar": {err: errors.New("down")}, "a/bookings": {}}
-	if enc, seen, reason, err := Refresh(context.Background(), q, "a/calendar", "a/bookings", p, now); err == nil || reason != "" || len(enc.Runs) != 0 || seen != nil {
+	if enc, seen, reason, err := Refresh(context.Background(), q, "a/calendar", "a/bookings", p, now, nil); err == nil || reason != "" || len(enc.Runs) != 0 || seen != nil {
 		t.Errorf("server down: %v %q %v", enc, reason, err)
 	}
 }

@@ -244,3 +244,53 @@ func (s *staleDelete) Delete(ctx context.Context, coll, name, ifMatch string) er
 	}
 	return s.Client.Delete(ctx, coll, name, ifMatch)
 }
+
+// A move against the real server (#23): GET, the fresh busy read, PUT with
+// If-Match on the server's ETag; the event is at the new time with the new
+// SEQUENCE and mark, the request booked there. A stale ETag gets the
+// server's 412 and the PUT again with the ETag of the next GET works.
+func TestRadicaleMove(t *testing.T) {
+	c := radicaleCal(t)
+	for i, s := range [][2]string{{"2027-01-04T12:00Z/30", "2027-01-04T14:00Z/30"}, {"2027-01-04T15:00Z/30", "2027-01-04T16:30Z/30"}} {
+		g := newRig(t)
+		g.m.Cal = c
+		g.m.T.Busy, g.m.T.Bookings = radTenant+"/calendar", radTenant+"/bookings"
+		g.m.T.MaxMoves, g.m.T.MoveNotice = 2, time.Hour
+		r := g.booked(t, "a@example.net", s[0])
+		sp := &stalePut{Client: c}
+		if i == 1 {
+			g.m.Cal = sp
+		}
+		rep := g.turn(t, g.moveEntry(t, r, "reschedule", 0, s[1]))
+		got := g.byEmail(t, "a@example.net")
+		wantState(t, got, Booked, MailMoved, MailMovedNotice)
+		o, err := c.Get(context.Background(), g.m.T.Bookings, r.ID+".ics")
+		if err != nil {
+			t.Fatal(err)
+		}
+		evs, err := caldav.ParseCalendar(o.Data)
+		ev, _ := eventOf(&g.m.T, got, g.now)
+		if err != nil || len(evs) != 1 || !at(evs[0], s[1]) || !hasLine(o.Data, "X-ANARCHY-MARK:"+ev.Mark) || !hasLine(o.Data, "SEQUENCE:1") {
+			t.Errorf("move %d: %+v %v\n%s", i, evs, err, o.Data)
+		}
+		if rep.Moved != 1 || got.d.Slot != s[1] || (i == 1 && sp.n != 2) {
+			t.Errorf("move %d: %+v, slot %s, PUTs %d", i, rep, got.d.Slot, sp.n)
+		}
+	}
+}
+
+// stalePut sends its first If-Match PUT with a wrong ETag, as if the event
+// had changed after the GET.
+type stalePut struct {
+	*caldav.Client
+	n int
+}
+
+func (s *stalePut) Put(ctx context.Context, coll, name, data, ifMatch string) (string, error) {
+	if ifMatch != "" {
+		if s.n++; s.n == 1 {
+			ifMatch = `"stale"`
+		}
+	}
+	return s.Client.Put(ctx, coll, name, data, ifMatch)
+}

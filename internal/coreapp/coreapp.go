@@ -280,10 +280,11 @@ func (a *App) label(t *Tenant) string { return a.NoMail.Label(t.Name) }
 func (a *App) store(t *Tenant) (*core.Store, error) { return core.OpenStore(a.StateDir, t.Name) }
 
 // turn is one tenant's turn (design 3.16): when its slot refresh is due
-// or entries wait. The booking machine first (requests in booking and
-// cancelling are resumed before new work), then the slot refresh and the
-// gone-event pass on its read; a booking or a cancel refreshes at once, so
-// the page drops or offers the slot.
+// or entries wait. The booking machine first (requests in booking,
+// cancelling and rescheduling are resumed before new work), then the slot
+// refresh and the gone-event pass on its read; a booking, a cancel, a
+// started or decided move and a move whose event was gone refresh at
+// once, so the page drops or offers the slots.
 func (a *App) turn(ctx context.Context, t *Tenant, es []core.Pending) error {
 	if t == nil || t.Err != nil {
 		return nil // page off: its entries wait
@@ -304,8 +305,11 @@ func (a *App) turn(ctx context.Context, t *Tenant, es []core.Pending) error {
 	if es, err = a.quota(t, store, es); err != nil {
 		return err
 	}
+	// New bookings stop under any pause reason, moves under those that
+	// also hide the slots (design 3.18).
+	paused := st.paused()
 	m := booking.Machine{T: t.Book, Store: store, Cal: t.Cal, Now: a.Now, NewID: a.NewID, Done: a.intake.Done,
-		Off: len(st.paused()) > 0, Guard: a.shared}
+		Off: len(paused) > 0, NoMove: !syncapi.Moves(paused), Guard: a.shared}
 	rep, err := m.Turn(ctx, es)
 	for _, al := range rep.Alerts {
 		fmt.Fprintf(a.Log, "anarchy core: %s: alert %s\n", a.label(t), al)
@@ -317,14 +321,18 @@ func (a *App) turn(ctx context.Context, t *Tenant, es []core.Pending) error {
 	if err != nil {
 		return err
 	}
-	if !due && rep.Booked+rep.Cancelled == 0 {
+	if !due && rep.Booked+rep.Cancelled+rep.Moving+rep.Moved+rep.Unmoved+rep.Gone == 0 {
 		if full != st.Quota {
 			st.Quota = full
 			return a.saveState(t, st)
 		}
 		return nil
 	}
-	enc, seen, pause, err := slots.Refresh(ctx, t.Cal, t.Book.Busy, t.Book.Bookings, t.Book.Params, a.Now())
+	held, err := booking.Held(store)
+	if err != nil {
+		return err
+	}
+	enc, seen, pause, err := slots.Refresh(ctx, t.Cal, t.Book.Busy, t.Book.Bookings, t.Book.Params, a.Now(), held)
 	switch {
 	case pause != "": // the server did not expand: no slots, page paused (design 3.5 step 1)
 		fmt.Fprintf(a.Log, "anarchy core: %s: alert %s\n", a.label(t), pause)
@@ -700,8 +708,8 @@ func (a *App) send(ctx context.Context) (err error) {
 			Budget: a.budget, Guard: a.shared}
 		rep, err := o.Send(ctx, a.Now().Add(sendShare))
 		if rep.Sent+rep.Unknown+rep.Ended+rep.Waiting > 0 {
-			fmt.Fprintf(a.Log, "anarchy core: %s: mails sent %d, unknown %d, ended %d (never-mail %d, past %d, address cap %d), over budget %d\n",
-				a.label(t), rep.Sent, rep.Unknown, rep.Ended, rep.NoMail, rep.Past, rep.AddressCap, rep.Waiting)
+			fmt.Fprintf(a.Log, "anarchy core: %s: mails sent %d, unknown %d, ended %d (never-mail %d, past %d, stale %d, address cap %d), over budget %d\n",
+				a.label(t), rep.Sent, rep.Unknown, rep.Ended, rep.NoMail, rep.Past, rep.Stale, rep.AddressCap, rep.Waiting)
 		}
 		for _, al := range rep.Alerts {
 			fmt.Fprintf(a.Log, "anarchy core: %s: alert %s\n", a.label(t), al)

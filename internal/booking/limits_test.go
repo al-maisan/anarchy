@@ -286,7 +286,8 @@ func TestSendGate(t *testing.T) {
 }
 
 // The never-mail gate decides by the recipient: every mail to the tenant
-// goes out for a listed guest, every mail to the guest ends.
+// goes out for a listed guest, every mail to the guest ends (also the move
+// mails, design 3.19).
 func TestSendGateRecipient(t *testing.T) {
 	for _, c := range []struct {
 		kind     string
@@ -296,12 +297,15 @@ func TestSendGateRecipient(t *testing.T) {
 		{MailNotice, false, true}, {MailCancelNotice, false, true}, {MailCancelNotice, true, true},
 		{MailGoneNotice, false, true}, {MailCancelFailed, true, true},
 		{MailCancelFailed, false, false}, {MailCancel, true, false}, {MailBooked, false, false},
+		{MailMovedNotice, false, true}, {MailMoveFailed + hostMail, false, true}, {MailMoveReply + hostMail, false, true},
+		{MailMoved, false, false}, {MailMoveFailed, false, false}, {MailMoveMax, false, false}, {MailMoveGone, false, false},
 	} {
 		g := newRig(t)
 		r := g.request(t, "guest@example.net", slotA)
 		g.turn(t, g.confirmEntry(t, r))
 		r = g.byEmail(t, "guest@example.net")
 		r.d.Mails, r.d.CancelHost = map[string]string{c.kind: "due"}, c.host
+		r.d.LastMove = &Move{From: "2027-01-05T13:00Z/30", To: slotA, Actor: ActorGuest} // for the moved mails
 		if err := g.m.save(r); err != nil {
 			t.Fatal(err)
 		}

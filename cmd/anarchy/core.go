@@ -180,6 +180,8 @@ func coreTenant(m *config.Main, cr *config.Credentials, ct config.Tenant) *corea
 			MinNotice: s.MinNotice.D(), Horizon: s.Horizon.D()},
 		ConfirmLifetime: m.Core.ConfirmLink.D(),
 		VideoTemplate:   s.VideoURLTemplate,
+		MaxMoves:        s.MaxMoves,
+		MoveNotice:      s.MoveNoticeOrMin().D(),
 		Masters:         keys.Masters(cr.Masters),
 		Epoch:           cr.Current,
 		Caps:            booking.Caps{ConfirmsPerAddressDay: s.ConfirmsPerAddressDay, FutureBookingsPerAddress: s.FutureBookingsPerAddress},

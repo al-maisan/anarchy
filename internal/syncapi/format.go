@@ -258,6 +258,22 @@ type Public struct {
 
 var pauseRe = regexp.MustCompile(`^[a-z_]{1,32}$`)
 
+// movesOn are the pause reasons under which the api still serves slots
+// (with new bookings off) and core still applies reschedule entries
+// (design 3.18). Every other reason, also one added later, stops both.
+var movesOn = map[string]bool{"manual": true, "confirm_budget": true, "bookings_cap": true, "quota": true, "mail_global_confirm": true}
+
+// Moves reports whether a page paused for these reasons still serves its
+// slots and takes moves (an empty list: not paused).
+func Moves(paused []string) bool {
+	for _, r := range paused {
+		if !movesOn[r] {
+			return false
+		}
+	}
+	return true
+}
+
 // check validates a public push (both sides check it).
 func (p *Public) check() error {
 	if p.V != Format {

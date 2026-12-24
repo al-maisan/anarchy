@@ -49,10 +49,6 @@ var securityHeaders = [][2]string{
 	{"Cross-Origin-Resource-Policy", "same-origin"},
 }
 
-// Pause reasons under which slots are still served (with new bookings off)
-// so guests can reschedule (design 3.18); any other reason gives 503.
-var servesSlots = map[string]bool{"manual": true, "confirm_budget": true, "bookings_cap": true, "quota": true, "mail_global_confirm": true}
-
 // Server is the public API.
 type Server struct {
 	store  *syncapi.Store
@@ -289,11 +285,9 @@ func (s *Server) slots(w http.ResponseWriter, name string, st syncapi.TenantStat
 		fail(w, http.StatusServiceUnavailable, "busy")
 		return
 	}
-	for _, p := range st.Paused {
-		if !servesSlots[p] {
-			fail(w, http.StatusServiceUnavailable, "busy")
-			return
-		}
+	if !syncapi.Moves(st.Paused) { // paused for a reason that also stops moves (design 3.18)
+		fail(w, http.StatusServiceUnavailable, "busy")
+		return
 	}
 	reply(w, http.StatusOK, map[string]any{"slots": v.slots, "new_bookings": len(st.Paused) == 0})
 }
@@ -358,7 +352,11 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request, name, route string
 	}
 	if route == "reschedule" {
 		v := s.view(pub)
-		if v == nil || !v.slots.Has(l.Slot) {
+		if !syncapi.Moves(st.Paused) || v == nil {
+			fail(w, http.StatusServiceUnavailable, "busy") // as the slots of this page (design 3.18)
+			return
+		}
+		if !v.slots.Has(l.Slot) {
 			s.refuse(w, http.StatusBadRequest, "bad_request", "field")
 			return
 		}

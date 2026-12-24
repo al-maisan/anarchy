@@ -129,8 +129,10 @@ const ReadMargin = 24 * time.Hour
 // in the bookings collection (for the gone-event pass, design 3.13). If
 // either answer is not expanded it returns no slots and the pause reason
 // PauseNoExpand; any other error returns no slots and no reason (the page
-// goes stale). The UIDs are nil unless both reads worked.
-func Refresh(ctx context.Context, q Querier, busyCollection, bookingsCollection string, p Params, now time.Time) (slotenc.Encoded, map[string]bool, string, error) {
+// goes stale). The UIDs are nil unless both reads worked. held are busy
+// too: the slots core's requests hold outside the calendar (the target of
+// a move, design 3.19).
+func Refresh(ctx context.Context, q Querier, busyCollection, bookingsCollection string, p Params, now time.Time, held []Interval) (slotenc.Encoded, map[string]bool, string, error) {
 	from, to := now.Add(-ReadMargin), now.Add(p.Horizon+ReadMargin)
 	var events []caldav.Event
 	seen := map[string]bool{}
@@ -149,5 +151,5 @@ func Refresh(ctx context.Context, q Querier, busyCollection, bookingsCollection 
 			}
 		}
 	}
-	return slotenc.Encode(Free(p, now, Busy(events, p.Loc)), p.Slot), seen, "", nil
+	return slotenc.Encode(Free(p, now, append(Busy(events, p.Loc), held...)), p.Slot), seen, "", nil
 }

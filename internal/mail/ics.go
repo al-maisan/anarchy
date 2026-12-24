@@ -23,6 +23,8 @@ type Event struct {
 	Attendee      string
 	Start, End    time.Time
 	Sequence      int
+	Generation    uint64 // of the reschedule links (design 3.19), also covered by the mark
+	MoveCount     uint64 // the guest's moves so far (reschedule_count)
 	Summary       string
 	Description   string
 	VideoURL      string // "" when the tenant has no video rooms
@@ -155,6 +157,8 @@ func (e *Event) ICS(method string) (string, error) {
 	if e.Note != "" {
 		line("X-ANARCHY-NOTE:" + escapeText(e.Note))
 	}
+	line(fmt.Sprintf("X-ANARCHY-GENERATION:%d", e.Generation))
+	line(fmt.Sprintf("X-ANARCHY-RESCHEDULE-COUNT:%d", e.MoveCount))
 	if e.Mark != "" {
 		line("X-ANARCHY-MARK:" + escapeText(e.Mark))
 	}

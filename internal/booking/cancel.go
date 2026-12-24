@@ -36,20 +36,8 @@ const PauseGoneMass = "gone_mass"
 // first, then the event is removed. The token is the guest's or the
 // tenant's (host-cancel).
 func (m *Machine) cancel(ctx context.Context, rs []*req, p core.Pending, rep *Report) error {
-	id, _, ok := keys.ParseToken(p.Entry.Token)
-	var r *req
-	for _, x := range rs {
-		if ok && x.ID == id {
-			r = x
-		}
-	}
+	r, tk := lookup(&m.T, rs, p.Entry.Token, rep)
 	if r == nil {
-		rep.drop("unknown_id")
-		return nil
-	}
-	tk, err := m.T.Masters.TenantKey(r.Epoch, m.T.Name)
-	if err != nil {
-		rep.drop("epoch")
 		return nil
 	}
 	host := false
@@ -59,6 +47,14 @@ func (m *Machine) cancel(ctx context.Context, rs []*req, p core.Pending, rep *Re
 			return nil
 		}
 		host = true
+	}
+	if start, _, ok := slotenc.Parse(r.d.Slot); r.State == Rescheduling && ok && p.At.Before(start) {
+		if r.d.CancelPending { // a repeat: the first cancel stands, as outside a move
+			rep.drop("state")
+			return nil
+		}
+		r.d.CancelPending, r.d.CancelHost = true, host // runs once the move is decided (design 3.19 step 7)
+		return m.save(r)
 	}
 	switch err := m.begin(r, p.At, host); {
 	case errors.Is(err, ErrNotBooked), errors.Is(err, ErrStarted):

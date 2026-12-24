@@ -99,7 +99,7 @@ func Summarize(store *core.Store, now time.Time) (Summary, error) {
 				}
 			}
 		}
-		if r.State != Booking && r.State != Booked {
+		if !isBooking(r) {
 			continue
 		}
 		if age := now.Sub(time.UnixMilli(r.d.ConfirmMS)); age < week {
@@ -108,11 +108,32 @@ func Summarize(store *core.Store, now time.Time) (Summary, error) {
 				s.NewDay++
 			}
 		}
-		if start, _, ok := slotenc.Parse(r.d.Slot); ok && start.After(now) {
+		if notStarted(r, now) {
 			s.Future++
 		}
 	}
 	return s, nil
+}
+
+// isBooking: the request is a booking the caps count: being written, booked
+// or being moved (a move is still one booking, design 3.19).
+func isBooking(r *req) bool {
+	return r.State == Booking || r.State == Booked || r.State == Rescheduling
+}
+
+// notStarted: the request's slot has not started as of now; during a move,
+// one of its two slots has not (the booking counts once).
+func notStarted(r *req, now time.Time) bool {
+	ids := []string{r.d.Slot}
+	if r.d.Move != nil {
+		ids = append(ids, r.d.Move.To)
+	}
+	for _, id := range ids {
+		if start, _, ok := slotenc.Parse(id); ok && start.After(now) {
+			return true
+		}
+	}
+	return false
 }
 
 // held: the limits still count the request (Summarize), so retention keeps
@@ -124,7 +145,7 @@ func held(r *req, now time.Time) bool {
 			return true
 		}
 	}
-	return (r.State == Booking || r.State == Booked) && now.Sub(time.UnixMilli(r.d.ConfirmMS)) < week
+	return isBooking(r) && now.Sub(time.UnixMilli(r.d.ConfirmMS)) < week
 }
 
 // Budget holds the four mail budgets of one run (design 3.18), checked at
@@ -225,7 +246,7 @@ func (m *Machine) limit(rs []*req, addr string, at time.Time) string {
 			if recent {
 				sameDay++
 			}
-			if start, _, ok := slotenc.Parse(r.d.Slot); ok && start.After(at) && (r.State == Confirmed || r.State == Booking || r.State == Booked) {
+			if (r.State == Confirmed || isBooking(r)) && notStarted(r, at) {
 				future++
 			}
 		}
@@ -272,26 +293,46 @@ func (m *Machine) noMail(p core.Pending, rep *Report) error {
 // guest. The mail build and the never-mail gate both decide by it.
 func toTenant(r *req, kind string) bool {
 	switch kind {
-	case MailNotice, MailCancelNotice, MailGoneNotice:
+	case MailNotice, MailCancelNotice, MailGoneNotice, MailMovedNotice:
 		return true
 	case MailCancelFailed:
 		return r.d.CancelHost // the tenant cancelled (design 3.19)
 	}
-	return false
+	_, move := moveReasons[kind] // a move failure mail: the "_host" one to the tenant
+	return move && strings.HasSuffix(kind, hostMail)
+}
+
+// live: the mail is about a booking that still stands (its event, its
+// links, "your original time stands", "could not cancel"). It goes out
+// only while the request is booked or rescheduling.
+func live(kind string) bool {
+	switch kind {
+	case MailBooked, MailNotice, MailMoved, MailMovedNotice, MailCancelFailed:
+		return true
+	}
+	_, move := moveReasons[kind]
+	return move && kind != MailMoveGone
 }
 
 // gate is the send phase's check before a mail (design 3.18): a guest on
-// the never-mail list gets no mail (mails to the tenant still go); a
-// follow-up mail whose slot has passed is dropped; a mail over a budget
-// waits; a confirm mail over the service-wide per-address cap ends.
+// the never-mail list gets no mail (mails to the tenant still go); a mail
+// about a booking that no longer stands ends (it waits while a cancel is
+// under way, which may end at the booking again), so no METHOD:REQUEST or
+// live link follows a cancel; a follow-up mail whose slot has passed
+// (during a move: both slots) is dropped; a mail over a budget waits; a
+// confirm mail over the service-wide per-address cap ends.
 // skip = do not send it now.
 func (o *Outbox) gate(j job, rep *SendReport) (skip bool, err error) {
 	r := j.r
-	start, _, ok := slotenc.Parse(r.d.Slot)
+	stands := r.State == Booked || r.State == Rescheduling
 	switch {
 	case !toTenant(r, j.kind) && o.Guard != nil && o.Guard.Blocked(r.d.Email):
 		rep.NoMail++
-	case j.kind != MailConfirm && (!ok || !start.After(o.Now())):
+	case live(j.kind) && r.State == Cancelling:
+		return true, nil // decided once the cancel is
+	case live(j.kind) && !stands:
+		rep.Stale++
+	case j.kind != MailConfirm && !notStarted(r, o.Now()):
 		rep.Past++
 	case o.Budget == nil || !o.Budget.allow(o.T.Name, j.kind):
 		rep.Waiting++

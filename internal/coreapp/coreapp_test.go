@@ -39,10 +39,12 @@ const anna = "anna-k7q2x9"
 
 // fakeCal is one tenant's bookings collection; its busy calendar is empty.
 type fakeCal struct {
-	objs  map[string]string
-	down  bool
-	reads int
-	gets  int
+	objs    map[string]string
+	down    bool
+	getDown bool  // GETs fail (not a 404)
+	putErr  error // the answer of If-Match PUTs; GETs fail after it
+	reads   int
+	gets    int
 }
 
 func (f *fakeCal) Query(_ context.Context, c string, from, to time.Time) ([]caldav.Event, error) {
@@ -66,6 +68,9 @@ func (f *fakeCal) Query(_ context.Context, c string, from, to time.Time) ([]cald
 
 func (f *fakeCal) Get(_ context.Context, _, name string) (*caldav.Object, error) {
 	f.gets++
+	if f.getDown {
+		return nil, errors.New("down")
+	}
 	if d, ok := f.objs[name]; ok {
 		return &caldav.Object{Data: d, ETag: `"1"`}, nil
 	}
@@ -86,6 +91,10 @@ func (f *fakeCal) Delete(_ context.Context, _, name, ifMatch string) error {
 func (f *fakeCal) Put(_ context.Context, _, name, data, ifMatch string) (string, error) {
 	if _, ok := f.objs[name]; ok && ifMatch == "" {
 		return "", caldav.ErrPrecondition
+	}
+	if ifMatch != "" && f.putErr != nil {
+		f.getDown = true
+		return "", f.putErr
 	}
 	f.objs[name] = data
 	return `"2"`, nil
@@ -516,7 +525,7 @@ func formOnlyToken() string {
 	return id + "." + strings.Repeat("A", 43)
 }
 
-// Junk link entries (a cancel for no request, and reschedule and
+// Junk link entries (a cancel or reschedule for no request, and
 // never-mail, which the machine cannot apply yet) are dropped: more junk
 // of each kind than incoming/ holds for a tenant neither stays there nor
 // blocks a booking.
@@ -868,4 +877,146 @@ func TestManualPause(t *testing.T) {
 			t.Errorf("%q: %v %v", c.name, ch, err)
 		}
 	}
+}
+
+var rescheduleRe = regexp.MustCompile(`/` + anna + `/reschedule#t=([0-9a-f-]{36}\.[A-Za-z0-9_-]{43})`)
+
+// A guest move through the real parts: the event moves, the guest and the
+// tenant get the move mails, and the pushed slots change at once (the old
+// slot offered again, the new one not). The pause reasons that keep the
+// slots on the page (manual, quota, …) still take the move, the others
+// drop it (design 3.18, the same list as the api's); under a full state
+// quota the reschedule entry is not dropped with the book entries. During
+// a clock pause the entry waits and no state is written; once the clock
+// is accepted the move goes through.
+func TestMove(t *testing.T) {
+	for _, c := range []struct {
+		pause string
+		moves bool
+	}{
+		{"", true}, {PauseManual, true}, {PauseQuota, true}, {"confirm_budget", true}, {"bookings_cap", true}, {"mail_global_confirm", true},
+		{booking.PauseGoneMass, false}, {"no_expand", false}, {"mail_total", false}, {"mail_global_total", false}, {PauseClock, true},
+	} {
+		g := newRig(t)
+		g.app.Tenants[0].Book.MaxMoves = 2
+		g.run(t)
+		_, enc, _ := g.data(t)
+		ids, _ := enc.Expand()
+		from, to := ids[len(ids)/2], ids[len(ids)/2+4]
+		id := g.bookVia(t, from, "guest@example.net")
+		rl := rescheduleRe.FindStringSubmatch(g.relay.mails[len(g.relay.mails)-2])
+		if rl == nil || !strings.HasPrefix(rl[1], id) {
+			t.Fatalf("no reschedule link in the booked mail")
+		}
+		st, err := g.app.loadState(g.app.Tenants[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch c.pause {
+		case PauseManual:
+			st.Manual = true
+		case PauseQuota:
+			st.Quota, g.app.Quota = true, 1 // full: the one request file
+		case booking.PauseGoneMass:
+			st.GoneMass = true
+		case "no_expand":
+			st.Pause = c.pause
+		case "", PauseClock:
+		default:
+			st.Limits = []string{c.pause}
+		}
+		if err := g.app.saveState(g.app.Tenants[0], st); err != nil {
+			t.Fatal(err)
+		}
+		nonce, _ := syncapi.NewNonce()
+		if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeReschedule, Tenant: anna, Nonce: nonce, Token: rl[1], Slot: to}); err != nil {
+			t.Fatal(err)
+		}
+		n := len(g.relay.mails)
+		g.now = g.now.Add(time.Second)
+		path := filepath.Join(g.app.StateDir, "tenants", anna, "requests", id+".json")
+		before, _ := os.ReadFile(path)
+		if c.pause == PauseClock {
+			core.CheckClock(g.app.StateDir, g.now.Add(-4*24*time.Hour)) // a clock step
+			if _, err := g.app.Run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if !sameFile(t, path, before) || len(g.relay.mails) != n {
+				t.Fatalf("clock: the request changed or a mail went out")
+			}
+			core.AcceptClock(g.app.StateDir, g.now)
+			g.now = g.now.Add(time.Second)
+		}
+		g.run(t)
+		r, err := mustStore(t, g).Load(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !c.moves {
+			if !sameFile(t, path, before) || len(g.relay.mails) != n {
+				t.Errorf("%s: moved anyway: %s %s", c.pause, r.State, r.Data)
+			}
+			continue
+		}
+		if r.State != booking.Booked || !strings.Contains(string(r.Data), `"slot":"`+to) {
+			t.Fatalf("%s: not moved: %s %s", c.pause, r.State, r.Data)
+		}
+		if len(g.relay.mails) != n+2 || g.relay.to[n] != "guest@example.net" || g.relay.to[n+1] != "anna@example.org" ||
+			!strings.Contains(g.relay.mails[n], "SEQUENCE:1") || !strings.Contains(g.relay.mails[n+1], "The guest moved") {
+			t.Fatalf("%s: move mails: %v", c.pause, g.relay.to[n:])
+		}
+		if _, enc, _ = g.data(t); !enc.Has(from) || enc.Has(to) {
+			t.Errorf("%s: pushed slots not changed by the move", c.pause)
+		}
+		if !g.api.Known(anna, id) {
+			t.Errorf("%s: a moved booking is not a known ID", c.pause)
+		}
+	}
+}
+
+// The pushed slots change at once, before the next slot refresh, when a
+// move starts and waits (its target is held) and when a move ends because
+// its event is gone (both slots free again).
+func TestMoveSlotsAtOnce(t *testing.T) {
+	g := newRig(t)
+	g.app.Tenants[0].Book.MaxMoves = 2
+	g.run(t)
+	_, enc, _ := g.data(t)
+	ids, _ := enc.Expand()
+	from, to := ids[len(ids)/2], ids[len(ids)/2+4]
+	id := g.bookVia(t, from, "guest@example.net")
+	rl := rescheduleRe.FindStringSubmatch(g.relay.mails[len(g.relay.mails)-2])
+	g.cal.putErr = errors.New("500")
+	add := func(e syncapi.Entry) {
+		t.Helper()
+		e.Tenant, e.Nonce = anna, must(syncapi.NewNonce())
+		if err := g.api.Add(&e); err != nil {
+			t.Fatal(err)
+		}
+		g.now = g.now.Add(time.Second)
+		g.run(t)
+	}
+	add(syncapi.Entry{Type: syncapi.TypeReschedule, Token: rl[1], Slot: to})
+	if r, _ := mustStore(t, g).Load(id); r.State != booking.Rescheduling {
+		t.Fatalf("not waiting: %s", r.State)
+	}
+	if _, enc, _ = g.data(t); enc.Has(to) || enc.Has(from) {
+		t.Error("a waiting move's target still offered")
+	}
+	g.cal.getDown, g.cal.putErr = false, nil
+	delete(g.cal.objs, id+".ics")
+	add(syncapi.Entry{Type: syncapi.TypeCancel, Token: id + "." + strings.Repeat("A", 43)}) // junk: only to run a turn
+	if r, _ := mustStore(t, g).Load(id); r.State != booking.Cancelled {
+		t.Fatalf("not gone: %s", r.State)
+	}
+	if _, enc, _ = g.data(t); !enc.Has(to) || !enc.Has(from) {
+		t.Error("the slots of a gone move are not offered again")
+	}
+}
+
+func must(s string, err error) string {
+	if err != nil {
+		panic(err)
+	}
+	return s
 }

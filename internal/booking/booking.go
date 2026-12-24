@@ -71,13 +71,18 @@ type Data struct {
 	Sequence        uint64              `json:"sequence"`
 	Generation      uint64              `json:"generation"`
 	RescheduleCount uint64              `json:"reschedule_count"`
-	Mails           map[string]string   `json:"mails,omitempty"`       // kind → "due", "sent" or "ended" (never sent)
-	Attempts        map[string]*Attempt `json:"attempts,omitempty"`    // kind → its attempt record (send.go)
-	DNSTries        int                 `json:"dns_tries,omitempty"`   // domain checks that timed out
-	EventDone       bool                `json:"event_done,omitempty"`  // retention: the booking event was deleted, was gone, or is not core's (retain.go)
-	CancelMS        int64               `json:"cancel_ms,omitempty"`   // when cancelling began (its deadline, cancel.go)
-	CancelHost      bool                `json:"cancel_host,omitempty"` // the tenant cancelled (host-cancel link)
-	Counted         []Count             `json:"counted,omitempty"`     // counted sends (limits.go)
+	Mails           map[string]string   `json:"mails,omitempty"`          // kind → "due", "sent" or "ended" (never sent)
+	Attempts        map[string]*Attempt `json:"attempts,omitempty"`       // kind → its attempt record (send.go)
+	DNSTries        int                 `json:"dns_tries,omitempty"`      // domain checks that timed out
+	EventDone       bool                `json:"event_done,omitempty"`     // retention: the booking event was deleted, was gone, or is not core's (retain.go)
+	CancelMS        int64               `json:"cancel_ms,omitempty"`      // when cancelling began (its deadline, cancel.go)
+	CancelHost      bool                `json:"cancel_host,omitempty"`    // the tenant cancelled (host-cancel link)
+	Move            *Move               `json:"move,omitempty"`           // the move in rescheduling (reschedule.go)
+	LastMove        *Move               `json:"last_move,omitempty"`      // the last successful move
+	CancelPending   bool                `json:"cancel_pending,omitempty"` // a cancel came during the move: run once it is decided
+	MoveTries       []int64             `json:"move_tries,omitempty"`     // reschedule entries of the last day (ms)
+	Notified        map[string]int64    `json:"notified,omitempty"`       // move failure mail → when it was last made due (ms)
+	Counted         []Count             `json:"counted,omitempty"`        // counted sends (limits.go)
 }
 
 // Calendar is what the machine needs of the CalDAV client.
@@ -97,7 +102,9 @@ type Tenant struct {
 	Busy, Bookings  string // collections
 	Params          slots.Params
 	ConfirmLifetime time.Duration
-	VideoTemplate   string // "" = no video rooms
+	VideoTemplate   string        // "" = no video rooms
+	MaxMoves        int           // guest moves per booking (design 3.20)
+	MoveNotice      time.Duration // notice for moving
 	Masters         keys.Masters
 	Epoch           int // the current epoch: new requests use it
 	Caps            Caps
@@ -105,20 +112,22 @@ type Tenant struct {
 
 // Machine runs one tenant's turn.
 type Machine struct {
-	T     Tenant
-	Store *core.Store
-	Cal   Calendar
-	Now   func() time.Time
-	NewID func() (string, error)
-	Done  func(hash string) error // deletes an intake copy (core.Intake.Done)
-	Off   bool                    // new bookings off: the page is paused (design 3.18)
-	Guard Guard                   // the never-mail list and the service-wide address count
+	T      Tenant
+	Store  *core.Store
+	Cal    Calendar
+	Now    func() time.Time
+	NewID  func() (string, error)
+	Done   func(hash string) error // deletes an intake copy (core.Intake.Done)
+	Off    bool                    // new bookings off: the page is paused (design 3.18)
+	NoMove bool                    // new moves off too: paused for a reason that stops moves (design 3.18)
+	Guard  Guard                   // the never-mail list and the service-wide address count
 }
 
 // Report counts what a turn did, and the alerts it raised (kinds only).
 type Report struct {
 	Added, Confirmed, Booked, Taken, Failed int
-	Cancelled, Gone, NoMail                 int
+	Cancelled, Gone, NoMail, Moved, Unmoved int            // Unmoved: a move that ended at the old time
+	Moving                                  int            // moves started (their target is now held)
 	Dropped                                 map[string]int // by reason
 	Alerts                                  []string
 }
@@ -163,7 +172,7 @@ func decode(r *core.Request) (*req, error) {
 	var d Data
 	dec := json.NewDecoder(bytes.NewReader(r.Data))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&d); err != nil {
+	if err := dec.Decode(&d); err != nil || (r.State == Rescheduling) != (d.Move != nil) {
 		return nil, fmt.Errorf("request %s: malformed booking data", r.ID)
 	}
 	return &req{r, d}, nil
@@ -213,11 +222,9 @@ func markSent(state *string, d *Data, kind string, at time.Time) {
 	}
 }
 
-// Turn is one tenant's turn: resume the requests in booking and
-// cancelling, then the waiting confirmed ones (in confirm order), then
-// apply the new entries, then expire unconfirmed requests. Entries of
-// other types (reschedule) are dropped and counted until their parts
-// exist.
+// Turn is one tenant's turn: resume the requests in booking, cancelling
+// and rescheduling, then the waiting confirmed ones (in confirm order),
+// then apply the new entries, then expire unconfirmed requests.
 func (m *Machine) Turn(ctx context.Context, entries []core.Pending) (Report, error) {
 	var rep Report
 	rs, err := m.load()
@@ -231,6 +238,8 @@ func (m *Machine) Turn(ctx context.Context, entries []core.Pending) (Report, err
 			err = m.resume(ctx, rs, r, &rep)
 		case Cancelling:
 			err = m.removeEvent(ctx, r, &rep)
+		case Rescheduling:
+			err = m.moveDecide(ctx, r, &rep)
 		}
 		if err != nil {
 			return rep, err
@@ -262,11 +271,12 @@ func (m *Machine) Turn(ctx context.Context, entries []core.Pending) (Report, err
 			err = m.cancel(ctx, rs, p, &rep)
 		case syncapi.TypeNoMail:
 			err = m.noMail(p, &rep)
+		case syncapi.TypeReschedule:
+			err = m.reschedule(ctx, rs, p, &rep)
 		default:
-			// Reschedule is not built yet (#23): such an entry is dropped
-			// and counted, so junk of this kind cannot fill incoming/ and
-			// block the bookings.
-			rep.drop("not_built_" + p.Entry.Type)
+			// A type core does not know (the intake checks the types): dropped
+			// and counted, so it cannot fill incoming/ and block the bookings.
+			rep.drop("type")
 		}
 		if err != nil {
 			return rep, err
@@ -299,7 +309,7 @@ func (m *Machine) newRequest(rs []*req, p core.Pending, rep *Report) ([]*req, er
 	}
 	reason := ""
 	switch {
-	case !m.slotOffered(e.Slot, p.At):
+	case !m.slotOffered(e.Slot, p.At.Add(-noticeTolerance)):
 		reason = "slot"
 	case fields.Text(e.Name, 100) != nil:
 		reason = "name"
@@ -340,15 +350,15 @@ func (m *Machine) newRequest(rs []*req, p core.Pending, rep *Report) ([]*req, er
 	return append(rs, n), nil
 }
 
-// slotOffered: the slot is one of the tenant's slots as of at, with the
-// intake tolerance on the minimum notice (busy times are checked at
-// confirm).
+// slotOffered: the slot is one of the tenant's slots as of at (busy times
+// are checked at confirm). A new request passes at less the intake
+// tolerance on the minimum notice.
 func (m *Machine) slotOffered(id string, at time.Time) bool {
 	start, slot, ok := slotenc.Parse(id)
 	if !ok || slot != m.T.Params.Slot {
 		return false
 	}
-	for _, s := range slots.Free(m.T.Params, at.Add(-noticeTolerance), nil) {
+	for _, s := range slots.Free(m.T.Params, at, nil) {
 		if s.Equal(start) {
 			return true
 		}
@@ -359,20 +369,8 @@ func (m *Machine) slotOffered(id string, at time.Time) bool {
 // confirm applies a confirm entry (design 3.5 step 3). A confirm counts by
 // the time its entry was taken in.
 func (m *Machine) confirm(ctx context.Context, rs []*req, p core.Pending, rep *Report) error {
-	id, _, ok := keys.ParseToken(p.Entry.Token)
-	var r *req
-	for _, x := range rs {
-		if ok && x.ID == id {
-			r = x
-		}
-	}
+	r, tk := lookup(&m.T, rs, p.Entry.Token, rep)
 	if r == nil {
-		rep.drop("unknown_id")
-		return nil
-	}
-	tk, err := m.T.Masters.TenantKey(r.Epoch, m.T.Name)
-	if err != nil {
-		rep.drop("epoch") // a retired epoch
 		return nil
 	}
 	if got, ok := keys.Verify(tk, p.Entry.Token, keys.Confirm, 0); !ok || got != r.ID {
@@ -406,6 +404,25 @@ func (m *Machine) confirm(ctx context.Context, rs []*req, p core.Pending, rep *R
 	}
 	rep.drop("state") // a repeat, or a request that was never mailed
 	return nil
+}
+
+// lookup finds the request of a link token and the tenant key of its
+// epoch; nil (counted as dropped) for an unknown ID or a retired epoch.
+// The caller verifies the MAC.
+func lookup(t *Tenant, rs []*req, token string, rep *Report) (*req, []byte) {
+	id, _, ok := keys.ParseToken(token)
+	for _, r := range rs {
+		if ok && r.ID == id {
+			tk, err := t.Masters.TenantKey(r.Epoch, t.Name)
+			if err != nil {
+				rep.drop("epoch") // a retired epoch
+				return nil, nil
+			}
+			return r, tk
+		}
+	}
+	rep.drop("unknown_id")
+	return nil, nil
 }
 
 // book checks a confirmed request's slot with a fresh read and, if it is
@@ -451,10 +468,10 @@ func (m *Machine) book(ctx context.Context, rs []*req, r *req, rep *Report) erro
 }
 
 // free: the slot lies in a weekly window, starts in the future (Free with
-// no notice), and keeps
-// the buffer away from busy times, events in the bookings collection and
-// the slots of the tenant's other requests in booking, booked or
-// cancelling (its event still exists).
+// no notice), and keeps the buffer away from busy times, events in the
+// bookings collection other than r's own, and the slots of the tenant's
+// other requests in booking, booked, cancelling (its event still exists)
+// or rescheduling (both slots).
 func (m *Machine) free(ctx context.Context, rs []*req, r *req, start time.Time, slot time.Duration) (bool, error) {
 	now := m.Now()
 	p := m.T.Params
@@ -466,13 +483,17 @@ func (m *Machine) free(ctx context.Context, rs []*req, r *req, start time.Time, 
 		if err != nil {
 			return false, err
 		}
-		busy = append(busy, slots.Busy(evs, p.Loc)...)
+		var keep []caldav.Event
+		for _, e := range evs {
+			if c != m.T.Bookings || e.UID != r.ID {
+				keep = append(keep, e)
+			}
+		}
+		busy = append(busy, slots.Busy(keep, p.Loc)...)
 	}
 	for _, o := range rs {
-		if o != r && (o.State == Booking || o.State == Booked || o.State == Cancelling) {
-			if s, l, ok := slotenc.Parse(o.d.Slot); ok {
-				busy = append(busy, slots.Interval{Start: s, End: s.Add(l)})
-			}
+		if o != r {
+			busy = append(busy, holds(o)...)
 		}
 	}
 	p.MinNotice, p.Horizon = 0, start.Sub(now)+slot
@@ -482,6 +503,24 @@ func (m *Machine) free(ctx context.Context, rs []*req, r *req, start time.Time, 
 		}
 	}
 	return false, nil
+}
+
+// holds are the slots a request holds outside the calendar's own events.
+func holds(r *req) []slots.Interval {
+	var ids []string
+	switch r.State {
+	case Booking, Booked, Cancelling:
+		ids = []string{r.d.Slot}
+	case Rescheduling:
+		ids = []string{r.d.Slot, r.d.Move.To}
+	}
+	var out []slots.Interval
+	for _, id := range ids {
+		if s, l, ok := slotenc.Parse(id); ok {
+			out = append(out, slots.Interval{Start: s, End: s.Add(l)})
+		}
+	}
+	return out
 }
 
 // event builds the whole event from the state (design 3.5 step 4).
@@ -513,7 +552,7 @@ func eventOf(t *Tenant, r *req, now time.Time) (*mail.Event, error) {
 	sum, desc := mail.EventText(t.Title, r.d.Name, r.d.Email, r.d.Note)
 	return &mail.Event{UID: r.ID, OrganizerName: r.d.OrganizerName, Organizer: r.d.Organizer,
 		AttendeeName: r.d.Name, Attendee: r.d.Email, Start: start, End: start.Add(slot),
-		Sequence: int(r.d.Sequence), Summary: sum, Description: desc, VideoURL: r.d.VideoURL,
+		Sequence: int(r.d.Sequence), Generation: r.d.Generation, MoveCount: r.d.RescheduleCount, Summary: sum, Description: desc, VideoURL: r.d.VideoURL,
 		Note: r.d.Note, Mark: mark, Stamp: now}, nil
 }
 

@@ -68,44 +68,114 @@ func ConfirmText(title string, s Slot, confirmURL, noMailURL string, lifetime ti
 
 // BookedText is the guest's confirmation (it carries the event).
 func BookedText(title, host string, s Slot, cancelURL, rescheduleURL, videoURL string) (Text, error) {
-	if err := links(cancelURL, rescheduleURL); err != nil {
+	return guestLinks("Booked: "+title, "Your booking with "+host+" is confirmed:", title, s, cancelURL, rescheduleURL, videoURL)
+}
+
+// MovedText is the guest's mail after a move (it carries the event with
+// the new SEQUENCE) with the new links; byHost says the tenant moved it.
+func MovedText(title, host string, from, to Slot, byHost bool, cancelURL, rescheduleURL, videoURL string) (Text, error) {
+	who := "You moved your booking with " + host
+	if byHost {
+		who = "The host moved your booking with " + host
+	}
+	return guestLinks("Moved: "+title, who+" from "+from.String()+" to:", title, to, cancelURL, rescheduleURL, videoURL)
+}
+
+func guestLinks(subject, head, title string, s Slot, cancelURL, rescheduleURL, videoURL string) (Text, error) {
+	video, err := linksPart(cancelURL, rescheduleURL, videoURL)
+	if err != nil {
 		return Text{}, err
 	}
-	video := ""
-	if videoURL != "" {
-		if err := links(videoURL); err != nil {
-			return Text{}, err
-		}
-		video = "Video room:\n  " + videoURL + "\n\n"
-	}
 	return Text{
-		Subject: "Booked: " + title,
-		Body: "Your booking with " + host + " is confirmed:\n\n  " + title + "\n  " + s.String() + "\n\n" + video +
+		Subject: subject,
+		Body: head + "\n\n  " + title + "\n  " + s.String() + "\n\n" + video +
 			"Cancel:\n  " + cancelURL + "\n\nMove to another time:\n  " + rescheduleURL + "\n\n" + replyNote + "\n",
 	}, nil
+}
+
+// linksPart checks the links of a links mail and gives its video part.
+func linksPart(cancelURL, rescheduleURL, videoURL string) (string, error) {
+	if err := links(cancelURL, rescheduleURL); err != nil {
+		return "", err
+	}
+	if videoURL == "" {
+		return "", nil
+	}
+	if err := links(videoURL); err != nil {
+		return "", err
+	}
+	return "Video room:\n  " + videoURL + "\n\n", nil
 }
 
 // NoticeText is the tenant's notice of a new booking: the guest's name,
 // address and note, and the tenant's own cancel and move links.
 func NoticeText(title, guestName, guestEmail, note string, s Slot, cancelURL, rescheduleURL, videoURL string) (Text, error) {
-	if err := links(cancelURL, rescheduleURL); err != nil {
-		return Text{}, err
+	return tenantLinks("New booking: "+title, "A new booking on your page "+title+":", guestName, guestEmail, note, s, cancelURL, rescheduleURL, videoURL)
+}
+
+// MovedNoticeText tells the tenant that a booking was moved, from when to
+// when, and by whom.
+func MovedNoticeText(title, guestName, guestEmail, note string, from, to Slot, byHost bool, cancelURL, rescheduleURL, videoURL string) (Text, error) {
+	who := "The guest moved a booking on your page " + title
+	if byHost {
+		who = "You moved a booking on your page " + title + " (the guest is told)"
 	}
-	video := ""
-	if videoURL != "" {
-		if err := links(videoURL); err != nil {
-			return Text{}, err
-		}
-		video = "Video room:\n  " + videoURL + "\n\n"
+	return tenantLinks("Booking moved: "+title, who+" from "+from.String()+" to:", guestName, guestEmail, note, to, cancelURL, rescheduleURL, videoURL)
+}
+
+func tenantLinks(subject, head, guestName, guestEmail, note string, s Slot, cancelURL, rescheduleURL, videoURL string) (Text, error) {
+	video, err := linksPart(cancelURL, rescheduleURL, videoURL)
+	if err != nil {
+		return Text{}, err
 	}
 	n := "(no note)"
 	if note != "" {
 		n = note
 	}
 	return Text{
-		Subject: "New booking: " + title,
-		Body: "A new booking on your page " + title + ":\n\n  " + s.String() + "\n  Guest: " + guestName + " <" + guestEmail + ">\n  Note: " + n + "\n\n" + video +
+		Subject: subject,
+		Body: head + "\n\n  " + s.String() + "\n  Guest: " + guestName + " <" + guestEmail + ">\n  Note: " + n + "\n\n" + video +
 			"Cancel (the guest is told):\n  " + cancelURL + "\n\nMove to another time (the guest is told):\n  " + rescheduleURL + "\n\n" + replyNote + "\n",
+	}, nil
+}
+
+// MoveReason is why a move did not happen (design 3.19).
+type MoveReason int
+
+// The move failure mails.
+const (
+	MoveFailed      MoveReason = iota + 1 // the calendar refused: the original time stands
+	MoveReply                             // the event is not at the booked time
+	MoveUnconfirmed                       // the calendar could not be reached in time
+	MoveLate                              // past the notice for moving
+	MoveMax                               // the guest's moves are used up
+	MoveOld                               // a link of an older mail
+	MoveGone                              // the booking no longer exists
+)
+
+var moveTexts = map[MoveReason][2]string{
+	MoveFailed:      {"Not moved: ", "The booking could not be moved, so the original time stands:"},
+	MoveReply:       {"Not moved: ", "The booking could not be moved: its calendar entry is not at the booked time. Please reply to this mail. Booked time:"},
+	MoveUnconfirmed: {"Move not confirmed yet: ", "The move could not be confirmed yet: the calendar cannot be reached. The booking is at the time below or at the new time; a mail follows once it is clear. If none comes, please reply to this mail. Booked time:"},
+	MoveLate:        {"Too late to move: ", "It is too late to move this booking, so it stands:"},
+	MoveMax:         {"Not moved: ", "This booking was moved as often as allowed, so it cannot be moved again. It stands:"},
+	MoveOld:         {"Old link: ", "The link you used is from an older mail, so nothing was moved. Please use the links in the latest mail about this booking. It stands:"},
+	MoveGone:        {"Booking no longer exists: ", "This booking no longer exists, so it was not moved:"},
+}
+
+// MoveText is a move failure mail: fixed text, the booked time and the
+// page link.
+func MoveText(title string, s Slot, r MoveReason, pageURL string) (Text, error) {
+	t, ok := moveTexts[r]
+	if !ok {
+		return Text{}, errors.New("mail: unknown move reason")
+	}
+	if err := links(pageURL); err != nil {
+		return Text{}, err
+	}
+	return Text{
+		Subject: t[0] + title,
+		Body:    t[1] + "\n\n  " + title + "\n  " + s.String() + "\n\nThe booking page:\n  " + pageURL + "\n",
 	}, nil
 }
 

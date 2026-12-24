@@ -559,3 +559,31 @@ func TestNoMailJunkKeepsBooking(t *testing.T) {
 		t.Errorf("booking after junk: %d %s", code, body)
 	}
 }
+
+// Slots and reschedule agree on every pause reason (design 3.18): the
+// reasons that keep the slots on the page take a move, every other one
+// (also an unknown one, and a mix) answers 503 to both and queues nothing.
+func TestReschedulePaused(t *testing.T) {
+	for _, c := range []struct {
+		paused []string
+		moves  bool
+	}{
+		{nil, true}, {[]string{"manual"}, true}, {[]string{"confirm_budget"}, true}, {[]string{"bookings_cap"}, true},
+		{[]string{"quota"}, true}, {[]string{"mail_global_confirm"}, true}, {[]string{"manual", "quota"}, true},
+		{[]string{"mail_total"}, false}, {[]string{"mail_global_total"}, false}, {[]string{"no_expand"}, false},
+		{[]string{"gone_mass"}, false}, {[]string{"error"}, false}, {[]string{"config"}, false}, {[]string{"clock"}, false},
+		{[]string{"new_reason"}, false}, {[]string{"manual", "mail_total"}, false},
+	} {
+		e := newEnv(t)
+		e.push(c.paused, time.Minute)
+		k, _ := keys.Masters{1: make([]byte, 32)}.TenantKey(1, anna)
+		tok, _ := keys.Token(k, uuid, keys.Reschedule, 0)
+		b, _ := json.Marshal(map[string]string{"token": tok, "slot": "2026-12-21T09:30Z/30", "altcha": e.solve(anna, "reschedule")})
+		sc, _ := e.do("GET", "/api/"+anna+"/slots", "", nil)
+		rc, body := e.do("POST", "/api/"+anna+"/reschedule", ct, b)
+		got := e.pull()
+		if c.moves && (sc != 200 || rc != 202 || len(got) != 1) || !c.moves && (sc != 503 || rc != 503 || len(got) != 0) {
+			t.Errorf("%v: slots %d, reschedule %d %s, %d queued", c.paused, sc, rc, body, len(got))
+		}
+	}
+}

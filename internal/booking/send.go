@@ -61,7 +61,7 @@ type Outbox struct {
 type SendReport struct {
 	Sent, Unknown, Ended int
 	Waiting              int // over a budget: tried again in a later run
-	NoMail, Past         int // ended: never-mail list; slot passed
+	NoMail, Past, Stale  int // ended: never-mail list; slot passed; the booking no longer stands
 	AddressCap           int // ended: service-wide per-address cap
 	Alerts               []string
 }
@@ -265,7 +265,8 @@ func (o *Outbox) build(j job) (msg []byte, to string, err error) {
 	}
 	page := o.BaseURL + "/" + t.Name + "/"
 	m := mail.Message{FromName: t.DisplayName, From: t.Sender, To: r.d.Email, ReplyTo: o.ReplyTo, IDDomain: o.IDDomain, Date: o.Now()}
-	if toTenant(r, j.kind) {
+	host := toTenant(r, j.kind)
+	if host {
 		m.To, m.ReplyTo = o.Notice, ""
 	}
 	var text mail.Text
@@ -277,9 +278,9 @@ func (o *Outbox) build(j job) (msg []byte, to string, err error) {
 		}
 		nomail := o.BaseURL + "/" + t.Name + "/nomail#t=" + o.NoMail.Token(r.d.Email)
 		text, err = mail.ConfirmText(t.Title, slot, u, nomail, t.ConfirmLifetime)
-	case MailBooked, MailNotice:
+	case MailBooked, MailNotice, MailMoved, MailMovedNotice:
 		cp, rp := keys.Cancel, keys.Reschedule
-		if j.kind == MailNotice {
+		if host {
 			cp, rp = keys.HostCancel, keys.HostReschedule
 		}
 		cu, err := link("cancel", cp, 0)
@@ -290,10 +291,26 @@ func (o *Outbox) build(j job) (msg []byte, to string, err error) {
 		if err != nil {
 			return nil, "", err
 		}
-		if j.kind == MailBooked {
+		switch j.kind {
+		case MailBooked:
 			text, err = mail.BookedText(t.Title, t.DisplayName, slot, cu, ru, r.d.VideoURL)
-		} else {
+		case MailNotice:
 			text, err = mail.NoticeText(t.Title, r.d.Name, r.d.Email, r.d.Note, slot, cu, ru, r.d.VideoURL)
+		default:
+			lm := r.d.LastMove
+			if lm == nil {
+				return nil, "", errors.New("no last move in state")
+			}
+			from, flen, ok := slotenc.Parse(lm.From)
+			if !ok {
+				return nil, "", errors.New("bad slot in state")
+			}
+			fs := mail.Slot{Start: from, Length: flen, Zone: t.Params.Loc}
+			if j.kind == MailMoved {
+				text, err = mail.MovedText(t.Title, t.DisplayName, fs, slot, lm.Actor == ActorHost, cu, ru, r.d.VideoURL)
+			} else {
+				text, err = mail.MovedNoticeText(t.Title, r.d.Name, r.d.Email, r.d.Note, fs, slot, lm.Actor == ActorHost, cu, ru, r.d.VideoURL)
+			}
 		}
 		if err != nil {
 			return nil, "", err
@@ -328,7 +345,7 @@ func (o *Outbox) build(j job) (msg []byte, to string, err error) {
 		text, err = mail.GoneNoticeText(t.Title, r.d.Name, r.d.Email, slot)
 	case MailCancelFailed:
 		p := keys.Cancel
-		if r.d.CancelHost { // the tenant cancelled: the failure goes to the tenant (3.19)
+		if host { // the tenant cancelled: the failure goes to the tenant (3.19)
 			p = keys.HostCancel
 		}
 		var u string
@@ -345,7 +362,11 @@ func (o *Outbox) build(j job) (msg []byte, to string, err error) {
 	case MailReplaced:
 		text, err = mail.ReplacedText(t.Title, page)
 	default:
-		return nil, "", fmt.Errorf("unknown mail %q", j.kind)
+		reason, ok := moveReasons[j.kind]
+		if !ok {
+			return nil, "", fmt.Errorf("unknown mail %q", j.kind)
+		}
+		text, err = mail.MoveText(t.Title, slot, reason, page)
 	}
 	if err != nil {
 		return nil, "", err
@@ -355,14 +376,26 @@ func (o *Outbox) build(j job) (msg []byte, to string, err error) {
 	return b, m.To, err
 }
 
+// moveReasons are the move failure mails, to the guest and (suffix
+// hostMail) to the tenant (design 3.19).
+var moveReasons = map[string]mail.MoveReason{
+	MailMoveFailed: mail.MoveFailed, MailMoveFailed + hostMail: mail.MoveFailed,
+	MailMoveReply: mail.MoveReply, MailMoveReply + hostMail: mail.MoveReply,
+	MailMoveUnconfirmed: mail.MoveUnconfirmed, MailMoveUnconfirmed + hostMail: mail.MoveUnconfirmed,
+	MailMoveLate: mail.MoveLate, MailMoveLate + hostMail: mail.MoveLate,
+	MailMoveOld: mail.MoveOld, MailMoveOld + hostMail: mail.MoveOld,
+	MailMoveMax: mail.MoveMax, MailMoveGone: mail.MoveGone,
+}
+
 // knownExpired: an expired request stays known this long after its intake
 // plus the link lifetime, so a late click gets the "link expired" mail
 // (design 3.13: expired within the last day).
 const knownExpired = 24*time.Hour + confirmMailLate
 
-// Known lists the request IDs the api may accept a confirm or cancel for
-// (design 3.13): open requests, booked and cancelling ones before their
-// start, and expired ones within the last day; newest first, at most max.
+// Known lists the request IDs the api may accept a link entry for (design
+// 3.13): open requests, booked, cancelling and rescheduling ones before
+// their (old) start, and expired ones within the last day; newest first,
+// at most max.
 func Known(store *core.Store, now time.Time, lifetime time.Duration, max int) ([]string, error) {
 	rs, err := loadAll(store)
 	if err != nil {
@@ -373,7 +406,7 @@ func Known(store *core.Store, now time.Time, lifetime time.Duration, max int) ([
 		switch r.State {
 		case New, ConfirmSent, Confirmed, Booking:
 			keep = append(keep, r)
-		case Booked, Cancelling:
+		case Booked, Cancelling, Rescheduling:
 			if start, _, ok := slotenc.Parse(r.d.Slot); ok && now.Before(start) {
 				keep = append(keep, r)
 			}

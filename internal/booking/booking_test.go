@@ -554,14 +554,14 @@ func TestConfirmToken(t *testing.T) {
 	wantState(t, g.byEmail(t, "guest@example.net"), ConfirmSent)
 }
 
-// Entry types whose parts are not built yet are dropped and counted; a
-// junk cancel is dropped as an unknown ID; a never-mail entry without a
-// guard is dropped too.
+// A junk cancel or reschedule is dropped as an unknown ID; a never-mail
+// entry without a guard is dropped too; a type core does not know is
+// dropped and counted.
 func TestOtherEntriesDropped(t *testing.T) {
 	g := newRig(t)
 	rep := g.turn(t, g.entry(syncapi.Entry{Type: syncapi.TypeCancel, Token: "x"}), g.entry(syncapi.Entry{Type: syncapi.TypeNoMail, Token: "x"}),
-		g.entry(syncapi.Entry{Type: syncapi.TypeReschedule, Token: "x"}))
-	if rep.Dropped["unknown_id"] != 1 || rep.Dropped["nomail_off"] != 1 || rep.Dropped["not_built_reschedule"] != 1 || len(g.done) != 3 {
+		g.entry(syncapi.Entry{Type: syncapi.TypeReschedule, Token: "x"}), g.entry(syncapi.Entry{Type: "bogus", Token: "x"}))
+	if rep.Dropped["unknown_id"] != 2 || rep.Dropped["nomail_off"] != 1 || rep.Dropped["type"] != 1 || len(g.done) != 4 {
 		t.Errorf("%+v, done %v", rep, g.done)
 	}
 }
