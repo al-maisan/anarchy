@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/al-maisan/anarchy/internal/core"
+	"github.com/al-maisan/anarchy/internal/probe"
+)
+
+// How long check waits for a core run to free the lock: a run ends after
+// at most 75 s (TimeoutStartSec=70 plus TimeoutStopSec=5, design 3.16).
+var (
+	lockWait  = 90 * time.Second
+	lockRetry = time.Second
+)
+
+// probeLimit bounds one tenant's probe (eight CalDAV calls, each capped).
+const probeLimit = 60 * time.Second
+
+// runCheck is `anarchy check` (design 3.5, 4): under core's file lock it
+// reads the main config, the credentials and every tenant file with all
+// their checks (3.20), then probes the four CalDAV features in each
+// tenant's bookings collection as its service user. Any failure exits 1.
+// Started by root through anarchyctl, as anarchy-core.
+func runCheck(args []string, stdout, stderr io.Writer) int {
+	if len(args) != 0 {
+		fmt.Fprintln(stderr, "usage: anarchy check")
+		return exitUsage
+	}
+	fail := func(err error) int {
+		fmt.Fprintln(stderr, "anarchy check:", err)
+		return 1
+	}
+	state, creds := os.Getenv("STATE_DIRECTORY"), os.Getenv("CREDENTIALS_DIRECTORY")
+	if !filepath.IsAbs(state) || strings.Contains(state, ":") || !filepath.IsAbs(creds) {
+		return fail(errors.New("STATE_DIRECTORY (one path) and CREDENTIALS_DIRECTORY must be absolute paths"))
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stop()
+	unlock, err := waitLock(ctx, filepath.Join(state, "lock"))
+	if err != nil {
+		return fail(err)
+	}
+	defer unlock()
+	app, err := loadCore(state, creds)
+	if err != nil {
+		return fail(fmt.Errorf("settings: %w", err))
+	}
+	bad := 0
+	for _, t := range app.Tenants {
+		err := t.Err
+		if err == nil {
+			cal, ok := t.Cal.(probe.Calendar)
+			if !ok {
+				err = errors.New("no CalDAV client")
+			} else {
+				pctx, cancel := context.WithTimeout(ctx, probeLimit)
+				err = probe.Run(pctx, cal, t.Book.Bookings)
+				cancel()
+			}
+		}
+		if err != nil {
+			bad++
+			fmt.Fprintf(stderr, "anarchy check: tenant %s: %v\n", t.Name, err)
+			continue
+		}
+		fmt.Fprintf(stdout, "anarchy check: tenant %s: ok\n", t.Name)
+	}
+	if bad > 0 {
+		return fail(fmt.Errorf("%d of %d tenants failed", bad, len(app.Tenants)))
+	}
+	fmt.Fprintf(stdout, "anarchy check: ok (%d tenants)\n", len(app.Tenants))
+	return exitOK
+}
+
+// waitLock takes core's lock, waiting for a running core to finish.
+func waitLock(ctx context.Context, path string) (func(), error) {
+	deadline := time.Now().Add(lockWait)
+	for {
+		unlock, err := core.Lock(path)
+		if !errors.Is(err, core.ErrLocked) {
+			return unlock, err
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("core's lock is still held")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(lockRetry):
+		}
+	}
+}

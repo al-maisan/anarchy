@@ -1,0 +1,33 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# anarchyctl (design 3.12, 3.13): root runs anarchy's CLI subcommands
+# through this. It starts the subcommand as the transient unit
+# anarchy-cli.service, whose drop-in anarchy-cli.service.d/shared.conf is
+# the same file as anarchy-core.service.d/shared.conf: same user
+# (anarchy-core), sandbox, credentials, state and file lock as the core
+# unit, so no root-owned file appears in core's state. The binary itself
+# refuses to run as root, so a missing drop-in fails closed. Only one CLI
+# command runs at a time (one unit name). Arguments are passed as they are,
+# never through a shell.
+# Usage: anarchyctl <subcommand> [args]
+set -eu
+
+if [ "$(id -u)" -ne 0 ]; then
+	echo "anarchyctl: run as root" >&2
+	exit 2
+fi
+if [ "$#" -lt 1 ]; then
+	echo "usage: anarchyctl <subcommand> [args]" >&2
+	exit 2
+fi
+# Only the CLI subcommands; the services run from their own units.
+case "$1" in
+check) ;;
+*)
+	echo "anarchyctl: unknown subcommand (known: check)" >&2
+	exit 2
+	;;
+esac
+exec systemd-run --unit=anarchy-cli --service-type=exec --quiet --wait --pipe --collect \
+	-p RuntimeMaxSec=30min -- /usr/local/bin/anarchy "$@"

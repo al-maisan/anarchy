@@ -4,9 +4,16 @@ package main
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 )
+
+// The tests run run() as a normal user, also when started as root.
+func TestMain(m *testing.M) {
+	geteuid = func() int { return 1000 }
+	os.Exit(m.Run())
+}
 
 func TestRun(t *testing.T) {
 	tests := []struct {
@@ -18,7 +25,7 @@ func TestRun(t *testing.T) {
 	}{
 		{"no args", nil, exitUsage, "", "usage: anarchy"},
 		{"unknown", []string{"nope"}, exitUsage, "", "unknown subcommand"},
-		{"unknown not echoed", []string{"<x>"}, exitUsage, "", "subcommands: api, core, version"},
+		{"unknown not echoed", []string{"<x>"}, exitUsage, "", "subcommands: api, check, core, version"},
 		{"version", []string{"version"}, exitOK, "anarchy dev ", ""},
 		{"version extra arg", []string{"version", "x"}, exitUsage, "", "usage: anarchy version"},
 		{"api extra arg", []string{"api", "x"}, exitUsage, "", "usage: anarchy api"},

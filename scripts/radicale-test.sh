@@ -5,7 +5,8 @@
 # pinned in scripts/radicale/requirements.txt, the shipped rights file
 # examples/radicale/rights, synthetic users with a random password, storage
 # in a temp directory, listening on 127.0.0.1 only. Then runs the
-# TestRadicale* tests of internal/caldav and internal/booking against it.
+# TestRadicale* tests of internal/caldav, internal/booking and cmd/anarchy
+# (anarchy check) against it.
 #
 # RADICALE_PYTHON=<python with radicale installed> uses that Radicale (it
 # must be the pinned version); else a venv is made in the temp directory and
@@ -47,7 +48,7 @@ fi
 [ "$got" = "$want" ] || { echo "radicale-test: Radicale $got, want $want" >&2; exit 1; }
 
 pw=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
-for u in anna-k7q2x9 ben-p3m8w2 op-r4t6y8 carl-m2n4b6 svc_anna-k7q2x9 svc_ben-p3m8w2 svc_carl-m2n4b6; do
+for u in anna-k7q2x9 ben-p3m8w2 op-r4t6y8 carl-m2n4b6 dora-h5j7k9 svc_anna-k7q2x9 svc_ben-p3m8w2 svc_carl-m2n4b6 svc_dora-h5j7k9; do
 	printf '%s:%s\n' "$u" "$pw"
 done >"$tmp/users"
 cat >"$tmp/config" <<EOF
@@ -88,4 +89,4 @@ done
 echo "radicale-test: Radicale $got on 127.0.0.1:$port"
 
 ANARCHY_RADICALE_URL="http://127.0.0.1:$port" ANARCHY_RADICALE_PASSWORD="$pw" \
-	go test -race -count=1 -v -run '^TestRadicale' ./internal/caldav/ ./internal/booking/
+	go test -race -count=1 -v -run '^TestRadicale' ./internal/caldav/ ./internal/booking/ ./cmd/anarchy/

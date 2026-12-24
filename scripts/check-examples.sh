@@ -33,8 +33,15 @@ want() { # want <file> <name> <value>
 }
 want systemd/anarchy-core.service TimeoutStartSec 70
 want systemd/anarchy-core.service TimeoutStopSec 5
-want systemd/anarchy-core.service RestrictAddressFamilies "AF_INET AF_INET6"
-want systemd/anarchy-core.service ExecStartPre +/usr/local/lib/anarchy/anarchy-check-rules
+shared=systemd/anarchy-core.service.d/shared.conf
+want $shared RestrictAddressFamilies "AF_INET AF_INET6"
+want $shared ExecStartPre +/usr/local/lib/anarchy/anarchy-check-rules
+want $shared User anarchy-core
+# The CLI's transient unit takes the very same drop-in (design 3.13).
+[ "$(readlink "$ex/systemd/anarchy-cli.service.d/shared.conf")" = ../anarchy-core.service.d/shared.conf ] ||
+	fail "anarchy-cli.service.d/shared.conf must be a symlink to ../anarchy-core.service.d/shared.conf"
+[ "$(ls -A "$ex/systemd/anarchy-cli.service.d")" = shared.conf ] && [ "$(ls -A "$ex/systemd/anarchy-core.service.d")" = shared.conf ] ||
+	fail "the core and CLI drop-in directories must hold shared.conf only"
 want systemd/anarchy-api.service RestrictAddressFamilies none
 want systemd/anarchy-api.service PrivateNetwork yes
 sync_port=$(key systemd/anarchy-sync.socket ListenStream | sed -n 's/^127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p')
@@ -49,17 +56,26 @@ start=$(sed -n 's/^net\.ipv4\.ip_unprivileged_port_start = //p' "$ex/sysctl.d/an
 core_uid=$(awk '$1 == "u" && $2 == "anarchy-core" { print $3 }' "$ex/sysusers.d/anarchy.conf")
 grep -Eq "^define core_uid += $core_uid( |\$)" "$ex/nft/anarchy.nft" || fail "nft core_uid is not anarchy-core's UID ($core_uid)"
 
-# systemd: unknown keys and the security score.
+# systemd: unknown keys and the security score, read with the drop-ins
+# from an installed layout under a root of its own.
 if command -v systemd-analyze >/dev/null; then
-	out=$(systemd-analyze verify --man=no --generators=no "$ex"/systemd/*.service "$ex"/systemd/*.socket \
-		"$ex"/systemd/*.timer "$ex"/systemd/*.mount 2>&1 || true)
+	root=$(mktemp -d)
+	mkdir -p "$root/etc/systemd/system"
+	cp -a "$ex/systemd/." "$root/etc/systemd/system/"
+	units=""
+	for u in "$ex"/systemd/*.service "$ex"/systemd/*.socket "$ex"/systemd/*.timer "$ex"/systemd/*.mount; do
+		units="$units ${u##*/}"
+	done
+	# shellcheck disable=SC2086 # one unit name per word, none with a space
+	out=$(systemd-analyze verify --root="$root" --man=no --generators=no $units 2>&1 || true)
 	if printf '%s\n' "$out" | grep -E 'Unknown key|Unknown section|Failed to parse|Invalid|unknown lvalue'; then
 		fail "systemd units do not parse cleanly"
 	fi
 	for u in "$ex"/systemd/*.service; do
-		systemd-analyze security --offline=true --threshold=15 "$u" >/dev/null 2>&1 ||
+		systemd-analyze security --offline=true --root="$root" --threshold=15 "$(basename "$u")" >/dev/null 2>&1 ||
 			fail "$u: exposure above 1.5"
 	done
+	rm -rf "$root"
 else
 	missing systemd-analyze
 fi
@@ -122,7 +138,7 @@ if [ -n "$run" ] && command -v go >/dev/null; then
 		chmod 0755 "$probe"
 		# The probe must have run to its end (not skipped, not filtered
 		# out): only then does it print its last line.
-		out=$($run --pipe --wait -q -p "RestrictAddressFamilies=$(key systemd/anarchy-core.service RestrictAddressFamilies)" \
+		out=$($run --pipe --wait -q -p "RestrictAddressFamilies=$(key $shared RestrictAddressFamilies)" \
 			-E ANARCHY_SANDBOX_PROBE=1 "$probe" -test.run '^TestSandboxNoUnix$') || out=""
 		printf '%s\n' "$out" | grep -qx 'sandbox probe: stdout works' ||
 			fail "anarchy-core's network paths need more than its address families (or the probe did not run)"

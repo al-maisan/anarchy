@@ -24,13 +24,18 @@ type command func(args []string, stdout, stderr io.Writer) int
 var commands = map[string]command{
 	"version": runVersion,
 	"api":     runAPI,
+	"check":   runCheck,
 	"core":    runCore,
 }
 
 const (
 	exitOK    = 0
 	exitUsage = 2
+	exitRoot  = 3
 )
+
+// geteuid is os.Geteuid; tests replace it.
+var geteuid = os.Geteuid
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -46,6 +51,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "anarchy: unknown subcommand")
 		usage(stderr)
 		return exitUsage
+	}
+	// No subcommand but version runs as root (design 3.12): root starts
+	// the CLI through anarchyctl as anarchy-core, so no root-owned file
+	// appears in core's state; the services have their own users.
+	if args[0] != "version" && geteuid() == 0 {
+		fmt.Fprintln(stderr, "anarchy: refusing to run as root; use anarchyctl")
+		return exitRoot
 	}
 	return cmd(args[1:], stdout, stderr)
 }

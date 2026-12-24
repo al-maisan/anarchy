@@ -49,6 +49,7 @@ test-scripts:
 	scripts/check-licences_test.sh
 	scripts/go-version-check_test.sh
 	scripts/pre-push_test.sh
+	scripts/anarchyctl_test.sh
 	scripts/gh-checked_test.sh
 
 # Short fuzz runs of every Fuzz target (FUZZTIME each), found in the test
@@ -72,7 +73,7 @@ lint:
 	go mod tidy -diff
 	go vet ./...
 	go tool staticcheck ./...
-	shellcheck -x $$(git ls-files '*.sh') examples/scripts/anarchy-check-rules
+	shellcheck -x $$(git ls-files '*.sh') examples/scripts/anarchy-check-rules examples/scripts/anarchyctl
 
 vuln:
 	go tool govulncheck ./...

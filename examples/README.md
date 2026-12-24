@@ -15,6 +15,8 @@ freely. Source files here carry `SPDX-License-Identifier: MIT`.
 | `scripts/anarchy-check-rules` | `/usr/local/lib/anarchy/` | `ExecStartPre=` check: table loaded, sync-port rule, unprivileged port start above the port |
 | `systemd/anarchy-api.socket`, `anarchy-sync.socket`, `anarchy-api.service` | `/etc/systemd/system/` | anarchy-api with its two handed-over sockets, no network of its own |
 | `systemd/anarchy-core.service`, `anarchy-core.timer` | `/etc/systemd/system/` | anarchy-core, a oneshot 30 s after the previous run |
+| `systemd/anarchy-core.service.d/shared.conf`, `anarchy-cli.service.d/shared.conf` (a symlink to it) | `/etc/systemd/system/` (copy with `cp -a`, so the symlink stays) | what core and the CLI share: user, state, lock, credentials, sandbox, limits, rules check |
+| `scripts/anarchyctl` | `/usr/local/sbin/` | root runs the CLI through it (`anarchyctl check`): the subcommand runs as anarchy-core in the transient unit `anarchy-cli.service` |
 | `systemd/var-lib-anarchy.mount` | `/etc/systemd/system/` | core's state on its own small filesystem (create the image as its comment says) |
 | `caddy/Caddyfile` | your Caddy config | TLS, the web app from `/usr/share/anarchy/web` (`make web` builds it into `bin/web/`; only its routes, 404 for the rest), `/api/*` to the unix socket with a header allowlist |
 
@@ -30,9 +32,9 @@ keys as `master/<epoch>` and the Radicale service passwords as
 `radicale/svc_<user>`.
 
 `make examples` checks these files: the units parse with no unknown key and
-score at most 1.5 in `systemd-analyze security`; the settings the design
+score at most 1.5 in `systemd-analyze security` (read with their drop-ins); the settings the design
 names are there and agree across the files (core's time limits and address
-families, the `ExecStartPre=` checks, the sync port, the UIDs, the sysctl);
+families, the CLI's drop-in being the same file as core's, the `ExecStartPre=` checks, the sync port, the UIDs, the sysctl);
 the table loads and the rules check fails closed; another local user cannot
 connect to the sync port; core's network paths work without `AF_UNIX`; and
 the Caddyfile is valid, passes no backend header on `/api/*` (except

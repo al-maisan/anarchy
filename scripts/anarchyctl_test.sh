@@ -1,0 +1,74 @@
+#!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Tests examples/scripts/anarchyctl with stubs for id and systemd-run on
+# PATH: it refuses non-root callers and unknown subcommands before starting
+# anything, and passes the arguments to the transient unit unchanged.
+set -eu
+src=$(cd "$(dirname "$0")/.." && pwd)
+ctl="$src/examples/scripts/anarchyctl"
+tmp=$(mktemp -d)
+trap 'rm -rf -- "${tmp:?}"' EXIT
+mkdir "$tmp/bin"
+cat >"$tmp/bin/id" <<'EOF'
+#!/bin/sh
+echo "$STUB_UID"
+EOF
+cat >"$tmp/bin/systemd-run" <<'EOF'
+#!/bin/sh
+for a in "$@"; do printf '%s\n' "$a"; done >"$STUB_LOG"
+exit 7
+EOF
+chmod +x "$tmp/bin/id" "$tmp/bin/systemd-run"
+log="$tmp/log"
+fails=0
+
+# expect <want exit> <want stderr part> <uid> <args…>: and nothing started.
+refused() {
+	want=$1 part=$2 uid=$3
+	shift 3
+	rm -f "$log"
+	code=0
+	err=$(PATH="$tmp/bin:$PATH" STUB_UID=$uid STUB_LOG=$log "$ctl" "$@" 2>&1 >/dev/null) || code=$?
+	if [ "$code" != "$want" ] || ! printf '%s' "$err" | grep -qF "$part" || [ -e "$log" ]; then
+		echo "anarchyctl_test: FAIL refused($uid $*): exit $code, stderr: $err" >&2
+		fails=$((fails + 1))
+	fi
+}
+refused 2 "run as root" 1000 check
+refused 2 "usage: anarchyctl" 0
+refused 2 "unknown subcommand" 0 core
+refused 2 "unknown subcommand" 0 api
+refused 2 "unknown subcommand" 0 version
+refused 2 "unknown subcommand" 0 --help
+refused 2 "unknown subcommand" 0 " check"
+refused 2 "unknown subcommand" 0 "check;id"
+
+# A known subcommand starts the unit with its fixed options and the
+# arguments unchanged (no shell), and its exit code comes back.
+code=0
+# shellcheck disable=SC2016 # the literal $(...) must reach the unit unexpanded
+PATH="$tmp/bin:$PATH" STUB_UID=0 STUB_LOG=$log "$ctl" check 'a b' '$(touch x)' '--unit=evil' || code=$?
+# shellcheck disable=SC2016 # literal
+want='--unit=anarchy-cli
+--service-type=exec
+--quiet
+--wait
+--pipe
+--collect
+-p
+RuntimeMaxSec=30min
+--
+/usr/local/bin/anarchy
+check
+a b
+$(touch x)
+--unit=evil'
+if [ "$code" != 7 ] || [ "$(cat "$log")" != "$want" ] || [ -e x ] || [ -e "$tmp/x" ]; then
+	echo "anarchyctl_test: FAIL check: exit $code, argv:" >&2
+	cat "$log" >&2
+	fails=$((fails + 1))
+fi
+
+[ "$fails" -eq 0 ] || exit 1
+echo "anarchyctl_test: ok"
