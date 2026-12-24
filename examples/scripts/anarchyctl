@@ -9,7 +9,11 @@
 # unit, so no root-owned file appears in core's state. The binary itself
 # refuses to run as root, so a missing drop-in fails closed. Only one CLI
 # command runs at a time (one unit name). Arguments are passed as they are,
-# never through a shell.
+# never through a shell. The unit has a fixed description, so the unit's
+# description never holds them; sudo's log, shell history, the process
+# list and the unit's ExecStart can, so no argument carries guest data.
+# stdin passes through (--pipe):
+#   printf '%s\n' "$addr" | anarchyctl nomail --remove -
 # Usage: anarchyctl <subcommand> [args]
 set -eu
 
@@ -23,11 +27,11 @@ if [ "$#" -lt 1 ]; then
 fi
 # Only the CLI subcommands; the services run from their own units.
 case "$1" in
-check | resume | migrate | cancel | tenant) ;;
+check | resume | migrate | cancel | tenant | nomail) ;;
 *)
-	echo "anarchyctl: unknown subcommand (known: check, resume, migrate, cancel, tenant)" >&2
+	echo "anarchyctl: unknown subcommand (known: check, resume, migrate, cancel, tenant, nomail)" >&2
 	exit 2
 	;;
 esac
 exec systemd-run --unit=anarchy-cli --service-type=exec --quiet --wait --pipe --collect \
-	-p RuntimeMaxSec=30min -- /usr/local/bin/anarchy "$@"
+	--description="anarchy CLI" -p RuntimeMaxSec=30min -- /usr/local/bin/anarchy "$@"

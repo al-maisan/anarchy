@@ -51,23 +51,11 @@ func decodeStrict(b []byte, v any) error {
 // loadShared reads both files; a missing file is empty, a malformed one
 // stops the run (core never mails on a list it cannot read).
 func loadShared(dir string, key *keys.NoMail, addrCap int, now time.Time) (*shared, error) {
-	s := &shared{dir: dir, key: key, cap: addrCap, nomail: map[string]bool{}, day: utcDay(now), counts: map[string]int{}}
-	switch b, err := core.ReadNoMailList(dir); {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
+	nomail, err := readNoMail(dir)
+	if err != nil {
 		return nil, err
-	default:
-		var f nomailFile
-		if decodeStrict(b, &f) != nil {
-			return nil, errors.New("nomail.json is malformed")
-		}
-		for _, h := range f.Hashes {
-			if !hashRe.MatchString(h) {
-				return nil, errors.New("nomail.json is malformed")
-			}
-			s.nomail[h] = true
-		}
 	}
+	s := &shared{dir: dir, key: key, cap: addrCap, nomail: nomail, day: utcDay(now), counts: map[string]int{}}
 	switch b, err := core.ReadAddrDay(dir); {
 	case errors.Is(err, os.ErrNotExist):
 	case err != nil:
@@ -104,24 +92,70 @@ func (s *shared) NoMail(token string) (bool, error) {
 	if s.nomail[h] {
 		return true, nil
 	}
-	hs := make([]string, 0, len(s.nomail)+1)
-	for k := range s.nomail {
-		hs = append(hs, k)
+	s.nomail[h] = true
+	if err := writeNoMail(s.dir, s.nomail); err != nil {
+		delete(s.nomail, h)
+		return false, err
 	}
-	hs = append(hs, h)
-	sort.Strings(hs)
-	b, err := json.Marshal(nomailFile{Hashes: hs})
+	return true, nil
+}
+
+// RemoveNoMail takes addr off the never-mail list (`anarchy nomail
+// --remove`, design 3.18): its keyed hash, so every spelling of addr.
+// False: addr was not on the list, and nothing was written. The caller
+// holds core's lock.
+func RemoveNoMail(dir string, key *keys.NoMail, addr string) (bool, error) {
+	set, err := readNoMail(dir)
 	if err != nil {
 		return false, err
 	}
+	h := key.ListHash(addr)
+	if !set[h] {
+		return false, nil
+	}
+	delete(set, h)
+	return true, writeNoMail(dir, set)
+}
+
+// readNoMail reads the never-mail list; a missing file is empty, a
+// malformed one an error.
+func readNoMail(dir string) (map[string]bool, error) {
+	set := map[string]bool{}
+	switch b, err := core.ReadNoMailList(dir); {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return nil, err
+	default:
+		var f nomailFile
+		if decodeStrict(b, &f) != nil {
+			return nil, errors.New("nomail.json is malformed")
+		}
+		for _, h := range f.Hashes {
+			if !hashRe.MatchString(h) {
+				return nil, errors.New("nomail.json is malformed")
+			}
+			set[h] = true
+		}
+	}
+	return set, nil
+}
+
+// writeNoMail writes the list durably, sorted; over the file cap it
+// writes nothing and returns booking.ErrNoMailFull.
+func writeNoMail(dir string, set map[string]bool) error {
+	hs := make([]string, 0, len(set))
+	for h := range set {
+		hs = append(hs, h)
+	}
+	sort.Strings(hs)
+	b, err := json.Marshal(nomailFile{Hashes: hs})
+	if err != nil {
+		return err
+	}
 	if len(b) > core.MaxNoMailList {
-		return false, booking.ErrNoMailFull
+		return booking.ErrNoMailFull
 	}
-	if err := core.WriteNoMailList(s.dir, b); err != nil {
-		return false, err
-	}
-	s.nomail[h] = true
-	return true, nil
+	return core.WriteNoMailList(dir, b)
 }
 
 // AddressAllowed: one more confirm mail to the address fits the

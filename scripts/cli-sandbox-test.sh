@@ -115,6 +115,15 @@ if sudo grep -qF '"manual"' "$cj"; then fail "tenant resume: core.json still hol
 [ -z "$(sudo find /var/lib/anarchy ! -user anarchy-core)" ] || fail "a file in the state is not anarchy-core's"
 sudo find /var/lib/anarchy -user anarchy-core -name lock | grep -q . || fail "check took no lock in the state"
 
+# nomail --remove of an address not on the list, on stdin through sudo and
+# the unit, as root through anarchyctl: exit 1, no list created, the
+# address not printed.
+code=0
+err=$(printf '%s\n' guest@example.net | sudo /usr/local/sbin/anarchyctl nomail --remove - 2>&1) || code=$?
+expect 1 'not on the never-mail list; nothing changed' "nomail --remove of an unlisted address"
+! printf '%s' "$err" | grep -qF 'guest@example.net' || fail "nomail --remove printed the address: $err"
+! sudo test -e /var/lib/anarchy/nomail.json || fail "nomail --remove created nomail.json"
+
 # The binary run directly as root refuses and writes nothing.
 before=$(sudo find /var/lib/anarchy -printf '%p %s %T@\n' | sort)
 code=0

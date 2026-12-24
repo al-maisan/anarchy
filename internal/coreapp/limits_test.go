@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/al-maisan/anarchy/internal/booking"
 	"github.com/al-maisan/anarchy/internal/core"
 	"github.com/al-maisan/anarchy/internal/keys"
 	"github.com/al-maisan/anarchy/internal/syncapi"
@@ -55,6 +56,79 @@ func TestNoMailList(t *testing.T) {
 		if _, err := loadShared(dir, nm, 6, now); err == nil || !strings.Contains(err.Error(), "nomail.json") {
 			t.Errorf("%s: %v", bad, err)
 		}
+	}
+}
+
+// A full never-mail list: the new entry is refused with ErrNoMailFull,
+// nothing is written and the address is not blocked in memory either.
+func TestNoMailFull(t *testing.T) {
+	dir, nm := t.TempDir(), testKey(t)
+	s, _ := loadShared(dir, nm, 6, time.Now())
+	// {"hashes":[…]}: 12 bytes and 67 per entry; one more is over the cap.
+	for i := 0; i < (core.MaxNoMailList-12)/67; i++ {
+		s.nomail[fmt.Sprintf("%064x", i)] = true
+	}
+	if ok, err := s.NoMail(nm.Token("guest@example.net")); ok || !errors.Is(err, booking.ErrNoMailFull) {
+		t.Fatalf("full list: %v %v", ok, err)
+	}
+	if s.Blocked("guest@example.net") {
+		t.Error("full list: the address is blocked in memory")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "nomail.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("full list: written: %v", err)
+	}
+	delete(s.nomail, fmt.Sprintf("%064x", 0))
+	if ok, err := s.NoMail(nm.Token("guest@example.net")); !ok || err != nil {
+		t.Errorf("one below the cap: %v %v", ok, err)
+	}
+}
+
+// nomail --remove: any spelling takes the address's one entry off and
+// keeps the others; an address not on the list, a missing list and a
+// malformed list write nothing.
+func TestRemoveNoMail(t *testing.T) {
+	dir, nm, now := t.TempDir(), testKey(t), time.Now()
+	list := filepath.Join(dir, "nomail.json")
+	if ok, err := RemoveNoMail(dir, nm, "guest@example.net"); ok || err != nil {
+		t.Fatalf("missing list: %v %v", ok, err)
+	}
+	if _, err := os.Stat(list); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing list: a file was written: %v", err)
+	}
+	s, _ := loadShared(dir, nm, 6, now)
+	for _, a := range []string{"G.uest+a@googlemail.com", "other@example.net"} {
+		if ok, err := s.NoMail(nm.Token(a)); !ok || err != nil {
+			t.Fatal(a, err)
+		}
+	}
+	before, _ := os.ReadFile(list)
+	for _, a := range []string{"guest@example.net", "guest@gmail.com.example", "other@example.org"} {
+		if ok, err := RemoveNoMail(dir, nm, a); ok || err != nil {
+			t.Errorf("%s: not on the list: %v %v", a, ok, err)
+		}
+	}
+	if after, _ := os.ReadFile(list); !bytes.Equal(before, after) {
+		t.Error("not on the list: the list changed")
+	}
+	if ok, err := RemoveNoMail(dir, nm, "GUEST+b@Gmail.com"); !ok || err != nil {
+		t.Fatalf("another spelling: %v %v", ok, err)
+	}
+	if s, err := loadShared(dir, nm, 6, now); err != nil || s.Blocked("guest@gmail.com") || !s.Blocked("other@example.net") || len(s.nomail) != 1 {
+		t.Fatalf("after the removal: %v, %v", err, s.nomail)
+	}
+	if ok, err := RemoveNoMail(dir, nm, "other@example.net"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	if b, _ := os.ReadFile(list); string(b) != `{"hashes":[]}` {
+		t.Errorf("last entry removed: %s", b)
+	}
+	bad := []byte(`{"hashes":["xyz"]}`)
+	os.WriteFile(list, bad, 0o600)
+	if _, err := RemoveNoMail(dir, nm, "other@example.net"); err == nil || !strings.Contains(err.Error(), "nomail.json is malformed") {
+		t.Errorf("malformed list: %v", err)
+	}
+	if b, _ := os.ReadFile(list); !bytes.Equal(b, bad) {
+		t.Error("malformed list: rewritten")
 	}
 }
 
