@@ -101,11 +101,11 @@ func TestCheckSettings(t *testing.T) {
 
 // A tenant file with a bad name fails check, named quoted and in ASCII
 // only (an untrusted file name must not reach the terminal raw); the good
-// tenant is still probed (#101).
+// tenant is still probed (#101). A reserved name is a bad name too.
 func TestCheckBadTenantFile(t *testing.T) {
 	f := &probetest.Fake{}
 	etc, _ := checkEnv(t, f)
-	for _, n := range []string{"Bad", "x\x1b[2J\u202e\xff\u0430"} {
+	for _, n := range []string{"Bad", "x\x1b[2J\u202e\xff\u0430", "api"} {
 		if err := os.WriteFile(filepath.Join(etc, "tenants", n+".toml"), nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -117,7 +117,8 @@ func TestCheckBadTenantFile(t *testing.T) {
 	e := errb.String()
 	if !strings.Contains(e, `tenant file "Bad.toml": file name is not a tenant name`) ||
 		!strings.Contains(e, `tenant file "x\x1b[2J\u202e\xff\u0430.toml": file name is not a tenant name`) ||
-		!strings.Contains(e, "2 of 3 tenants failed") || !strings.Contains(out.String(), "tenant anna-k7q2x9: ok") {
+		!strings.Contains(e, `tenant file "api.toml": file name is not a tenant name`) ||
+		!strings.Contains(e, "3 of 4 tenants failed") || !strings.Contains(out.String(), "tenant anna-k7q2x9: ok") {
 		t.Errorf("stdout %q, stderr %q", out.String(), e)
 	}
 	for _, r := range e {

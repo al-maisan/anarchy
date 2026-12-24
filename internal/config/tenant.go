@@ -336,8 +336,15 @@ type Tenant struct {
 
 var nameRe = regexp.MustCompile(`^[a-z0-9-]{3,30}$`)
 
-// ValidTenantName reports whether n is a tenant name (design 3.16).
-func ValidTenantName(n string) bool { return nameRe.MatchString(n) }
+// reserved are the names that fit nameRe but are top-level paths of the
+// proxy or the web app (design 3.16): /api/ goes to anarchy-api, so a tenant
+// named api could never get its page. TestReservedPaths ties this set to
+// the example Caddyfile.
+var reserved = map[string]bool{"api": true}
+
+// ValidTenantName reports whether n is a tenant name (design 3.16): it fits
+// nameRe and is not reserved.
+func ValidTenantName(n string) bool { return nameRe.MatchString(n) && !reserved[n] }
 
 // LoadTenants reads every <name>.toml in dir. Only an unreadable directory
 // is an error; a broken file sets that tenant's Err. A file whose name is
@@ -357,7 +364,7 @@ func LoadTenants(dir string, m *Main) (ts []Tenant, badNames []string, err error
 	}
 	ts = make([]Tenant, 0, len(names))
 	for _, n := range names {
-		if !nameRe.MatchString(n) {
+		if !ValidTenantName(n) {
 			badNames = append(badNames, n+".toml")
 			continue
 		}

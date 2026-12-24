@@ -78,7 +78,7 @@ func TestTenantRefused(t *testing.T) {
 		{"stop", "anna-k7q2x9"}, {"Pause", "anna-k7q2x9"}, {"--pause", "anna-k7q2x9"}, {"status", "anna-k7q2x9"},
 		{"pause", "ab"}, {"pause", strings.Repeat("a", 31)}, {"pause", "Anna-k7q2x9"}, {"pause", "../anna-k7q2x9"},
 		{"pause", "anna_k7q2x9"}, {"pause", " anna-k7q2x9"}, {"pause", "anna-k7q2x9\n"}, {"pause", "anna-k7q2x9/"},
-		{"resume", "anna.k7q2x9"}, {"pause", ""}, {"pause", "annä-k7q2x9"}} {
+		{"resume", "anna.k7q2x9"}, {"pause", ""}, {"pause", "annä-k7q2x9"}, {"pause", "api"}} {
 		if code, _, errb := tenantCmd(args...); code != exitUsage || !strings.Contains(errb, "usage: anarchy tenant pause|resume <tenant>") {
 			t.Errorf("%q: code %d, err %q", args, code, errb)
 		}

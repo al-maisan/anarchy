@@ -425,6 +425,54 @@ func TestQuarterRule(t *testing.T) {
 	}
 }
 
+// A reserved name fits the pattern but is not a tenant name (design 3.16).
+func TestValidTenantName(t *testing.T) {
+	for n, want := range map[string]bool{"api": false, "anna-k7q2x9": true, "abc": true, "apis": true, "xapi": true, "api-k7q2x9": true,
+		"ap": false, "API": false, "api/": false, " api": false, "api\n": false, strings.Repeat("a", 31): false} {
+		if got := ValidTenantName(n); got != want {
+			t.Errorf("ValidTenantName(%q) = %v, want %v", n, got, want)
+		}
+	}
+}
+
+// Every top-level path of the example Caddyfile whose first segment fits the
+// name pattern is reserved, and every reserved name is such a path (design
+// 3.16): a new route like /status/* fails here until it is reserved.
+func TestReservedPaths(t *testing.T) {
+	b, err := os.ReadFile("../../examples/caddy/Caddyfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The site block's own directives sit at one tab; their path arguments
+	// are the top-level routes. Nested lines (root, rewrite) and comments
+	// are not routes.
+	seen := map[string]bool{}
+	for _, l := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(l, "\t") || strings.HasPrefix(l, "\t\t") || strings.HasPrefix(l, "\t#") {
+			continue
+		}
+		for _, f := range strings.Fields(l) {
+			if seg, ok := strings.CutPrefix(f, "/"); ok {
+				seg, _, _ = strings.Cut(seg, "/")
+				seen[seg] = true
+			}
+		}
+	}
+	if !seen["api"] || !seen["_"] {
+		t.Fatalf("parse found %v, want api and _", seen)
+	}
+	for seg := range seen {
+		if nameRe.MatchString(seg) && !reserved[seg] {
+			t.Errorf("top-level path /%s/ fits the tenant name pattern but is not reserved", seg)
+		}
+	}
+	for n := range reserved {
+		if !seen[n] {
+			t.Errorf("reserved name %q is no top-level path of the Caddyfile", n)
+		}
+	}
+}
+
 func TestLoadTenants(t *testing.T) {
 	m, _ := ParseMain([]byte(baseMain))
 	dir := t.TempDir()
@@ -432,7 +480,7 @@ func TestLoadTenants(t *testing.T) {
 	write("anna-k7q2x9.toml", baseTenant)
 	write("bob-a1b2c3.toml", edit(baseTenant, `=>slot_length = "5m"`))
 	// A bad file name is not a tenant (#101), even with good content.
-	for _, n := range []string{"Bad_Name", "Bad", "", "ab", strings.Repeat("a", 31), "a\x1b[31mb", "ann\u0430-k7q2x9"} {
+	for _, n := range []string{"Bad_Name", "Bad", "", "ab", strings.Repeat("a", 31), "a\x1b[31mb", "ann\u0430-k7q2x9", "api"} {
 		write(n+".toml", baseTenant)
 	}
 	write("notes.txt", "ignored")
@@ -441,7 +489,7 @@ func TestLoadTenants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{".toml", "Bad.toml", "Bad_Name.toml", "a\x1b[31mb.toml", strings.Repeat("a", 31) + ".toml", "ab.toml", "ann\u0430-k7q2x9.toml"}; !slices.Equal(bad, want) {
+	if want := []string{".toml", "Bad.toml", "Bad_Name.toml", "a\x1b[31mb.toml", strings.Repeat("a", 31) + ".toml", "ab.toml", "ann\u0430-k7q2x9.toml", "api.toml"}; !slices.Equal(bad, want) {
 		t.Errorf("bad names %q, want %q", bad, want)
 	}
 	got := map[string]bool{}
