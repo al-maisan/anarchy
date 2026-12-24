@@ -319,5 +319,11 @@
 		say($("status"), "notFound");
 		return;
 	}
+	// A link page reads its fragment once; a changed fragment in an open
+	// tab (no new page load) loads the page again, so a fresh load stays
+	// the only code path (#92).
+	if (route !== "book") {
+		addEventListener("hashchange", () => location.reload());
+	}
 	(route === "book" || route === "reschedule" ? bookPage : linkPage)();
 })();

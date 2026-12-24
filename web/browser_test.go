@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -158,6 +159,15 @@ func (c *cdp) read(r io.Reader) {
 
 func (c *cdp) call(t *testing.T, session, method string, params any) json.RawMessage {
 	t.Helper()
+	r, err := c.try(session, method, params)
+	if err != nil {
+		t.Fatalf("cdp %s: %v", method, err)
+	}
+	return r
+}
+
+// try is call that returns its error, for a page that may be navigating.
+func (c *cdp) try(session, method string, params any) (json.RawMessage, error) {
 	c.mu.Lock()
 	c.id++
 	id := c.id
@@ -171,18 +181,17 @@ func (c *cdp) call(t *testing.T, session, method string, params any) json.RawMes
 	_, err := c.w.Write(append(b, 0))
 	c.mu.Unlock()
 	if err != nil {
-		t.Fatalf("cdp %s: %v", method, err)
+		return nil, err
 	}
 	select {
 	case r := <-ch:
 		if strings.HasPrefix(string(r), `{"cdpError"`) {
-			t.Fatalf("cdp %s: %s", method, r)
+			return nil, errors.New(string(r))
 		}
-		return r
+		return r, nil
 	case <-time.After(30 * time.Second):
-		t.Fatalf("cdp %s: no answer", method)
+		return nil, errors.New("no answer")
 	}
-	return nil
 }
 
 func (c *cdp) takeLogs() []string {
@@ -253,6 +262,26 @@ func (b *tab) expect404s(urls ...string) {
 			b.t.Errorf("no 404 logged for %s", u)
 		}
 	}
+}
+
+// waitReload waits until the document that set window.old is gone and
+// its successor has loaded. Evaluations during the navigation may fail
+// (the old context is destroyed) or see a half-built page; both count as
+// "not yet".
+func (b *tab) waitReload() {
+	b.t.Helper()
+	for end := time.Now().Add(60 * time.Second); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+		r, err := b.c.try(b.session, "Runtime.evaluate", map[string]any{"expression": `!window.old && document.readyState === "complete"`, "returnByValue": true})
+		var v struct {
+			Result struct {
+				Value bool `json:"value"`
+			} `json:"result"`
+		}
+		if err == nil && json.Unmarshal(r, &v) == nil && v.Result.Value {
+			return
+		}
+	}
+	b.t.Fatalf("timed out waiting for the reload")
 }
 
 func (b *tab) open(url string) {
@@ -523,6 +552,18 @@ func TestBrowser(t *testing.T) {
 	for _, l := range s.log()[before:] {
 		if strings.HasPrefix(l, "POST") || strings.Contains(l, "/api/") {
 			t.Errorf("broken link sent %s", l)
+		}
+	}
+	// The token corrected in the same tab (only the fragment changes, so
+	// the browser loads nothing by itself): the page loads again and
+	// takes it, still without sending it (#92).
+	before = len(s.log())
+	b.eval(`window.old = 1; location.hash = "t=` + token + `"`)
+	b.waitReload()
+	b.wait(`document.getElementById("form")?.hidden === false && !document.getElementById("status")?.textContent.includes("not complete")`)
+	for _, l := range s.log()[before:] {
+		if strings.HasPrefix(l, "POST") || strings.Contains(l, token[37:]) {
+			t.Errorf("corrected link sent %s", l)
 		}
 	}
 

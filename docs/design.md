@@ -53,7 +53,7 @@ Trust boundary: anarchy-api only turns HTTP into inbox entries and decides nothi
 - Reads public settings from `GET /api/<name>/config`: `title`, `display_name`, `time_zone`, and for the privacy note `privacy_host` and `keep_days` (the slot length comes with the slots; keys in `web/README.md`). The project name is never shown to guests unless configured.
 - Footer: "Source" link with the build's version and commit (embedded at build time; AGPL-3.0 section 13), and "Licences" linking the third-party notices file.
 - Week view on wide screens, list view on phones; dialog: name, email, optional note; ALTCHA; then "check your inbox; no mail after 5 minutes: try again".
-- `/<name>/confirm`, `/<name>/cancel`, `/<name>/reschedule` and `/<name>/nomail`: `#t=<token>&s=<slot>` in the URL fragment (never sent to the server; the slot only for display), a button sends the matching `POST /api/<name>/…`; the reschedule page shows the slot picker first. Link scanners only load the page. The answer is always 202: "you get a mail in a few minutes".
+- `/<name>/confirm`, `/<name>/cancel`, `/<name>/reschedule` and `/<name>/nomail`: `#t=<token>&s=<slot>` in the URL fragment (never sent to the server; the slot only for display), a button sends the matching `POST /api/<name>/…`; the reschedule page shows the slot picker first. Link scanners only load the page. A changed fragment in an open tab loads the page again, so the page always reads the fragment it shows. The answer is always 202: "you get a mail in a few minutes".
 - Guest input is never shown to other visitors. All strings in one file per language (v1: English).
 
 ### 3.3 Tokens and video rooms
