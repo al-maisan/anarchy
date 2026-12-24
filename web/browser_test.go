@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -237,10 +238,11 @@ func (b *tab) wait(expr string) {
 	b.t.Fatalf("timed out waiting for %s (status %s, logs %q)", expr, b.eval(`document.getElementById("status").textContent`), b.c.takeLogs())
 }
 
-// expect404s takes the console log until each URL was logged as a 404
-// load error; any other entry fails the test. Requests running in parallel
-// may log after the page shows its status, so it waits for all of them.
-func (b *tab) expect404s(urls ...string) {
+// expectLoadErrors takes the console log until each URL was logged as a
+// load error with this status; any other entry fails the test. Requests
+// running in parallel may log after the page shows its status, so it waits
+// for all of them.
+func (b *tab) expectLoadErrors(status int, urls ...string) {
 	b.t.Helper()
 	seen := map[string]bool{}
 	for end := time.Now().Add(10 * time.Second); len(seen) < len(urls) && time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
@@ -250,7 +252,7 @@ func (b *tab) expect404s(urls ...string) {
 			}
 			raw, ok := strings.CutPrefix(l, "Log.entryAdded ")
 			ok = ok && json.Unmarshal([]byte(raw), &e) == nil && e.Entry.Source == "network" && e.Entry.Level == "error" &&
-				strings.Contains(e.Entry.Text, "status of 404") && slices.Contains(urls, e.Entry.URL) && !seen[e.Entry.URL]
+				strings.Contains(e.Entry.Text, fmt.Sprintf("status of %d", status)) && slices.Contains(urls, e.Entry.URL) && !seen[e.Entry.URL]
 			if !ok {
 				b.t.Errorf("unexpected console entry: %s", l)
 				continue
@@ -260,7 +262,7 @@ func (b *tab) expect404s(urls ...string) {
 	}
 	for _, u := range urls {
 		if !seen[u] {
-			b.t.Errorf("no 404 logged for %s", u)
+			b.t.Errorf("no %d logged for %s", status, u)
 		}
 	}
 }
@@ -285,8 +287,12 @@ func (b *tab) waitReload() {
 	b.t.Fatalf("timed out waiting for the reload")
 }
 
+// open loads url as a new document: through about:blank, since a URL that
+// differs from the current one only in its fragment loads nothing.
 func (b *tab) open(url string) {
 	b.t.Helper()
+	b.c.call(b.t, b.session, "Page.navigate", map[string]any{"url": "about:blank"})
+	b.wait(`location.href === "about:blank" && document.readyState === "complete"`)
 	b.c.call(b.t, b.session, "Page.navigate", map[string]any{"url": url})
 	b.wait(`document.readyState === "complete"`)
 }
@@ -536,6 +542,35 @@ func TestBrowser(t *testing.T) {
 	}
 	b.open(web.URL + "/" + tenant + "/reschedule#t=" + rt + "&s=" + slot)
 	b.wait(`document.querySelectorAll(".slot").length === 2`)
+
+	// Paused for a reason that stops moves (design 3.18): a 503 from the
+	// slots, or from the POST after the page was loaded, shows the design's
+	// text, not "busy" (#114).
+	const off = "Cannot reschedule now, please reply to this mail."
+	k.push([]string{id}, []string{"mail_total"})
+	b.open(web.URL + "/" + tenant + "/reschedule#t=" + rt + "&s=" + slot)
+	b.wait(`document.getElementById("status").textContent === "` + off + `"`)
+	if got := b.eval(`document.querySelectorAll(".slot").length`); got != "0" {
+		t.Errorf("moves stopped: %s slots shown", got)
+	}
+	b.expectLoadErrors(503, web.URL+"/api/"+tenant+"/slots")
+	b.open(web.URL + "/" + tenant + "/") // the booking page keeps "busy"
+	b.wait(`document.getElementById("status").textContent === "The booking page is busy. Please try again in a few minutes."`)
+	b.expectLoadErrors(503, web.URL+"/api/"+tenant+"/slots")
+	k.push([]string{id}, nil)
+	b.open(web.URL + "/" + tenant + "/reschedule#t=" + rt + "&s=" + slot)
+	b.wait(`document.querySelectorAll(".slot").length === 2`)
+	b.eval(`document.querySelectorAll(".slot")[1].click()`)
+	b.wait(`document.getElementById("dialog").open`)
+	b.eval(`document.getElementById("altcha").verify()`)
+	b.wait(`document.getElementById("altcha").getState() === "verified"`)
+	k.push([]string{id}, []string{"mail_total"})
+	b.eval(`document.getElementById("send").click()`)
+	b.wait(`document.getElementById("dialog-status").textContent === "` + off + `"`)
+	b.expectLoadErrors(503, web.URL+"/api/"+tenant+"/reschedule")
+	if got := k.pull(); len(got) != 0 {
+		t.Errorf("moves stopped: %d entries queued", len(got))
+	}
 	k.push([]string{id}, nil)
 
 	// An unknown page says so.
@@ -544,7 +579,7 @@ func TestBrowser(t *testing.T) {
 	// The page asks for config and slots at once and shows the status on
 	// the first 404, so the second 404 may be logged later: take both
 	// here, and nothing else (#91).
-	b.expect404s(web.URL+"/api/nobody-here/config", web.URL+"/api/nobody-here/slots")
+	b.expectLoadErrors(404, web.URL+"/api/nobody-here/config", web.URL+"/api/nobody-here/slots")
 
 	// A link page with a broken token sends nothing.
 	before = len(s.log())
@@ -567,6 +602,9 @@ func TestBrowser(t *testing.T) {
 			t.Errorf("corrected link sent %s", l)
 		}
 	}
+
+	// The move end to end, with the real core (move_test.go).
+	browserMove(t, b)
 
 	// On a phone the list view is shown.
 	b.c.call(t, b.session, "Emulation.setDeviceMetricsOverride", map[string]any{"width": 400, "height": 800, "deviceScaleFactor": 1, "mobile": true})

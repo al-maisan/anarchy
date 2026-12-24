@@ -65,5 +65,12 @@ a server with the Caddy example's headers (CSP with Trusted Types,
 COEP/COOP/CORP), against a real anarchy-api. It books a slot (with the real
 proof of work), confirms and reschedules by link, checks that the token
 goes out only in the button's `POST`, that no further Trusted Types
-policy can be made, the week and the list view, and that the browser
-console stays empty. It is skipped without Chrome; CI runs it.
+policy can be made, the reschedule page's text on a 503 (design 3.18), the
+week and the list view, and that the browser console stays empty. With the
+real anarchy-core behind the api (`move_test.go`; calendar and relay in
+memory) it books, confirms and moves a booking by the links of the mails:
+the event keeps its `UID` and video room, a double click and a repeat
+after success are dropped, a link with a known ID and a wrong MAC gets 202
+and no mail, a host move works with max moves = 0 while the guest's link
+is refused, and no token reaches core's log. It is skipped without Chrome;
+CI runs it.

@@ -36,6 +36,7 @@ const STRINGS = Object.freeze({
 	nomailButton: "Never mail me again",
 	rescheduleTitle: "Move your booking",
 	rescheduleButton: "Move to {time}",
+	rescheduleOff: "Cannot reschedule now, please reply to this mail.",
 	privacy: "You book with {tenant}. This page is hosted by {host}. Your name, email and note are kept in the booking and in {tenant}'s calendar{keep}. No tracking, no cookies.",
 	privacyKeep: " until {days} days after the meeting",
 	privacyHost: "the operator of this site",

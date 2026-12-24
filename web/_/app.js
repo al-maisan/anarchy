@@ -50,9 +50,13 @@
 		return r.json();
 	}
 
-	// The message for a failed call.
+	// The message for a failed call. On the reschedule page a 503 means
+	// moves are stopped (design 3.18): the guest is told to reply instead.
 	const problem = (err) => {
 		const s = err instanceof Failed ? err.status : 0;
+		if (s === 503 && route === "reschedule") {
+			return "rescheduleOff";
+		}
 		return s === 404 ? "notFound" : s === 503 || s === 429 ? "busy" : "failed";
 	};
 
