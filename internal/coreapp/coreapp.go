@@ -176,8 +176,23 @@ type tenantState struct {
 	RefreshedMS int64           `json:"refreshed_ms"`
 	Slots       slotenc.Encoded `json:"slots"`
 	Pause       string          `json:"pause,omitempty"`
-	Quota       bool            `json:"quota,omitempty"` // the request files reached the state quota
+	Quota       bool            `json:"quota,omitempty"`     // the request files reached the state quota
+	GoneMass    bool            `json:"gone_mass,omitempty"` // a gone pass found too many (design 3.13); kept until accepted (#35)
 	Pushed      string          `json:"pushed,omitempty"`
+}
+
+// paused lists the pause reasons kept in the tenant's state.
+func (st *tenantState) paused() []string {
+	var ps []string
+	for _, p := range []struct {
+		on     bool
+		reason string
+	}{{st.Pause != "", st.Pause}, {st.Quota, PauseQuota}, {st.GoneMass, booking.PauseGoneMass}} {
+		if p.on {
+			ps = append(ps, p.reason)
+		}
+	}
+	return ps
 }
 
 func (a *App) loadState(t *Tenant) (*tenantState, error) {
@@ -213,9 +228,10 @@ func (a *App) label(t *Tenant) string { return a.NoMail.Label(t.Name) }
 func (a *App) store(t *Tenant) (*core.Store, error) { return core.OpenStore(a.StateDir, t.Name) }
 
 // turn is one tenant's turn (design 3.16): when its slot refresh is due
-// or entries wait. The booking machine first (requests in booking are
-// resumed before new work), then the slot refresh; a booking refreshes at
-// once, so the page drops the slot.
+// or entries wait. The booking machine first (requests in booking and
+// cancelling are resumed before new work), then the slot refresh and the
+// gone-event pass on its read; a booking or a cancel refreshes at once, so
+// the page drops or offers the slot.
 func (a *App) turn(ctx context.Context, t *Tenant, es []core.Pending) error {
 	if t == nil || t.Err != nil {
 		return nil // page off: its entries wait
@@ -248,14 +264,14 @@ func (a *App) turn(ctx context.Context, t *Tenant, es []core.Pending) error {
 	if err != nil {
 		return err
 	}
-	if !due && rep.Booked == 0 {
+	if !due && rep.Booked+rep.Cancelled == 0 {
 		if full != st.Quota {
 			st.Quota = full
 			return a.saveState(t, st)
 		}
 		return nil
 	}
-	enc, pause, err := slots.Refresh(ctx, t.Cal, t.Book.Busy, t.Book.Bookings, t.Book.Params, a.Now())
+	enc, seen, pause, err := slots.Refresh(ctx, t.Cal, t.Book.Busy, t.Book.Bookings, t.Book.Params, a.Now())
 	switch {
 	case pause != "": // the server did not expand: no slots, page paused (design 3.5 step 1)
 		fmt.Fprintf(a.Log, "anarchy core: %s: alert %s\n", a.label(t), pause)
@@ -266,10 +282,34 @@ func (a *App) turn(ctx context.Context, t *Tenant, es []core.Pending) error {
 	if err := a.saveState(t, st); err != nil {
 		return err
 	}
+	if err := a.gone(ctx, t, &m, st, seen); err != nil {
+		return err
+	}
 	if !due {
 		return nil
 	}
 	return a.retain(ctx, t, store, st)
+}
+
+// gone runs the gone-event pass (design 3.13) on the refresh's read of the
+// bookings; none without a clean read, or while gone_mass waits for the
+// operator. A mass gone sets gone_mass.
+func (a *App) gone(ctx context.Context, t *Tenant, m *booking.Machine, st *tenantState, seen map[string]bool) error {
+	if seen == nil || st.GoneMass {
+		return nil
+	}
+	gr, mass, err := m.Gone(ctx, seen)
+	for _, al := range gr.Alerts {
+		if al == booking.PauseGoneMass {
+			al += ": " + goneMassClear
+		}
+		fmt.Fprintf(a.Log, "anarchy core: %s: alert %s\n", a.label(t), al)
+	}
+	if err != nil || mass == "" {
+		return err
+	}
+	st.GoneMass = true
+	return a.saveState(t, st)
 }
 
 // quota keeps a tenant's request files within the state quota (design
@@ -334,6 +374,10 @@ func (a *App) retain(ctx context.Context, t *Tenant, store *core.Store, st *tena
 	return a.saveState(t, st)
 }
 
+// goneMassClear is the step the gone_mass alert names, until `anarchy
+// gone --apply` exists (#35); examples/README.md has the commands.
+const goneMassClear = `restore the missing events, then remove "gone_mass" from tenants/<name>/core.json in the state directory as anarchy-core with core's lock held, see examples/README.md`
+
 // publicConfig is what the pages read from GET /api/<name>/config
 // (design 3.2, web/README.md).
 type publicConfig struct {
@@ -365,12 +409,7 @@ func (a *App) push(ctx context.Context) error {
 			} else {
 				states[t] = st
 				ts.GeneratedAt = st.RefreshedMS
-				if st.Pause != "" {
-					ts.Paused = append(ts.Paused, st.Pause)
-				}
-				if st.Quota {
-					ts.Paused = append(ts.Paused, PauseQuota)
-				}
+				ts.Paused = append(ts.Paused, st.paused()...)
 			}
 		}
 		sum.Tenants = append(sum.Tenants, ts)

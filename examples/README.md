@@ -51,5 +51,21 @@ Switch Radicale once to it (`[rights] type = from_file`,
 once; adding a tenant never changes it. Own rules go after the third rule,
 at your own risk. `make radicale` runs the rights tests against it.
 
+## Clearing `gone_mass`
+
+When one gone-event pass finds more than 2 booked events missing from a
+page's bookings collection, core changes nothing, pauses the page with
+`gone_mass` and logs `alert gone_mass` (design 3.13). Until
+`anarchy gone --apply` exists (#35), clear it by hand, as root:
+
+1. Restore the missing events first (for example from your Radicale backup).
+   Otherwise the next pass pauses the page again, or, with 2 or fewer still
+   missing, cancels those bookings.
+2. Find the paused pages: `grep -l '"gone_mass":true' /var/lib/anarchy/tenants/*/core.json`
+3. Clear it as anarchy-core, under core's lock. It prints `cleared`, or
+   `NOT cleared`: check the file. `NOT cleared` changes nothing only while a
+   core run holds the lock (run it again) or when the file has no
+   `gone_mass`: `f=/var/lib/anarchy/tenants/<name>/core.json; sudo -u anarchy-core flock -n /var/lib/anarchy/lock sh -c 'grep -q ",\"gone_mass\":true" "$1" && sed -i "s/,\"gone_mass\":true//" "$1" && ! grep -q gone_mass "$1"' _ "$f" && echo cleared || echo "NOT cleared"`
+
 Not here yet: the firewall watchdog and the nginx example (#37), the alert
 sender (#33), the setup script and install guide (#36).

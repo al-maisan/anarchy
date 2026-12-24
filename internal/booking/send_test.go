@@ -362,14 +362,15 @@ func TestSendKinds(t *testing.T) {
 	}
 }
 
-// Known: open requests and those expired within the last day, newest
-// first, capped; booked, taken and failed are not.
+// Known: open requests, booked and cancelling ones before their start, and
+// those expired within the last day, newest first, capped; taken, failed,
+// cancelled and past bookings are not.
 func TestKnown(t *testing.T) {
 	g := newRig(t)
 	open := g.newReq(t, "a@example.net")
 	g.now = t0.Add(time.Minute)
 	newer := g.newReq(t, "b@example.net")
-	for _, s := range []string{Booked, Taken, Failed, Expired} {
+	for _, s := range []string{Taken, Failed, Expired, Cancelled} {
 		r := g.newReq(t, s+"@example.net")
 		r.State = s
 		if s == Expired {
@@ -394,6 +395,32 @@ func TestKnown(t *testing.T) {
 	if ids, _ := Known(g.m.Store, t0.Add(30*time.Minute+10*time.Minute+time.Millisecond), 30*time.Minute, 10); len(ids) != 2 {
 		t.Errorf("recent expired one still known later: %v", ids)
 	}
+	// Booked and cancelling: known until the start (slotA is 2027-01-05T09:00Z).
+	var bk []string
+	for _, s := range []string{Booked, Cancelling} {
+		r := g.newReq(t, "bk-"+s+"@example.net")
+		r.State, r.IntakeMS = s, t0.Add(time.Hour).UnixMilli()+int64(len(bk))
+		if err := g.m.save(r); err != nil {
+			t.Fatal(err)
+		}
+		bk = append([]string{r.ID}, bk...)
+	}
+	start := time.Date(2027, 1, 5, 9, 0, 0, 0, time.UTC)
+	if ids, _ := Known(g.m.Store, start.Add(-time.Millisecond), 30*time.Minute, 2); strings.Join(ids, ",") != strings.Join(bk, ",") {
+		t.Errorf("booked and cancelling before the start: %v, want %v", ids, bk)
+	}
+	for _, id := range must(Known(g.m.Store, start, 30*time.Minute, 10)) {
+		if id == bk[0] || id == bk[1] {
+			t.Errorf("booked or cancelling still known at the start: %v", id)
+		}
+	}
+}
+
+func must[T any](v T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return v
 }
 
 // A text that cannot be written (here: a link that is not https) ends that

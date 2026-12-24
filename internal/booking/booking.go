@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Package booking is the booking state machine of anarchy-core (design 3.5
-// steps 2–4, 3.13 state details): a new request, its confirm, the event
-// write and the resume after a crash. Mails are only marked as due here;
+// steps 1–5, 3.13 state details): a new request, its confirm, the event
+// write, the cancel, the gone-event pass and the resume after a crash. Mails are only marked as due here;
 // the send phase sends them.
 package booking
 
@@ -71,10 +71,12 @@ type Data struct {
 	Sequence        uint64              `json:"sequence"`
 	Generation      uint64              `json:"generation"`
 	RescheduleCount uint64              `json:"reschedule_count"`
-	Mails           map[string]string   `json:"mails,omitempty"`      // kind → "due", "sent" or "ended" (never sent)
-	Attempts        map[string]*Attempt `json:"attempts,omitempty"`   // kind → its attempt record (send.go)
-	DNSTries        int                 `json:"dns_tries,omitempty"`  // domain checks that timed out
-	EventDone       bool                `json:"event_done,omitempty"` // retention: the booking event was deleted, was gone, or is not core's (retain.go)
+	Mails           map[string]string   `json:"mails,omitempty"`       // kind → "due", "sent" or "ended" (never sent)
+	Attempts        map[string]*Attempt `json:"attempts,omitempty"`    // kind → its attempt record (send.go)
+	DNSTries        int                 `json:"dns_tries,omitempty"`   // domain checks that timed out
+	EventDone       bool                `json:"event_done,omitempty"`  // retention: the booking event was deleted, was gone, or is not core's (retain.go)
+	CancelMS        int64               `json:"cancel_ms,omitempty"`   // when cancelling began (its deadline, cancel.go)
+	CancelHost      bool                `json:"cancel_host,omitempty"` // the tenant cancelled (host-cancel link)
 }
 
 // Calendar is what the machine needs of the CalDAV client.
@@ -112,6 +114,7 @@ type Machine struct {
 // Report counts what a turn did, and the alerts it raised (kinds only).
 type Report struct {
 	Added, Confirmed, Booked, Taken, Failed int
+	Cancelled, Gone                         int
 	Dropped                                 map[string]int // by reason
 	Alerts                                  []string
 }
@@ -198,10 +201,11 @@ func markSent(state *string, d *Data, kind string, at time.Time) {
 	}
 }
 
-// Turn is one tenant's turn: resume the requests in booking, then the
-// waiting confirmed ones (in confirm order), then apply the new entries,
-// then expire unconfirmed requests. Entries of other types (cancel,
-// reschedule, nomail) are dropped and counted until their parts exist.
+// Turn is one tenant's turn: resume the requests in booking and
+// cancelling, then the waiting confirmed ones (in confirm order), then
+// apply the new entries, then expire unconfirmed requests. Entries of
+// other types (reschedule, nomail) are dropped and counted until their
+// parts exist.
 func (m *Machine) Turn(ctx context.Context, entries []core.Pending) (Report, error) {
 	var rep Report
 	rs, err := m.load()
@@ -209,10 +213,15 @@ func (m *Machine) Turn(ctx context.Context, entries []core.Pending) (Report, err
 		return rep, err
 	}
 	for _, r := range rs {
-		if r.State == Booking {
-			if err := m.resume(ctx, rs, r, &rep); err != nil {
-				return rep, err
-			}
+		var err error
+		switch r.State {
+		case Booking:
+			err = m.resume(ctx, rs, r, &rep)
+		case Cancelling:
+			err = m.removeEvent(ctx, r, &rep)
+		}
+		if err != nil {
+			return rep, err
 		}
 	}
 	var waiting []*req
@@ -237,10 +246,12 @@ func (m *Machine) Turn(ctx context.Context, entries []core.Pending) (Report, err
 			rs, err = m.newRequest(rs, p, &rep)
 		case syncapi.TypeConfirm:
 			err = m.confirm(ctx, rs, p, &rep)
+		case syncapi.TypeCancel:
+			err = m.cancel(ctx, rs, p, &rep)
 		default:
-			// Cancel, reschedule and never-mail are not built yet (#18, #23,
-			// #19): such an entry is dropped and counted, so junk of these
-			// kinds cannot fill incoming/ and block the bookings.
+			// Reschedule and never-mail are not built yet (#23, #19): such
+			// an entry is dropped and counted, so junk of these kinds cannot
+			// fill incoming/ and block the bookings.
 			rep.drop("not_built_" + p.Entry.Type)
 		}
 		if err != nil {
@@ -425,7 +436,8 @@ func (m *Machine) book(ctx context.Context, rs []*req, r *req, rep *Report) erro
 // free: the slot lies in a weekly window, starts in the future (Free with
 // no notice), and keeps
 // the buffer away from busy times, events in the bookings collection and
-// the slots of the tenant's other requests in booking or booked.
+// the slots of the tenant's other requests in booking, booked or
+// cancelling (its event still exists).
 func (m *Machine) free(ctx context.Context, rs []*req, r *req, start time.Time, slot time.Duration) (bool, error) {
 	now := m.Now()
 	p := m.T.Params
@@ -440,7 +452,7 @@ func (m *Machine) free(ctx context.Context, rs []*req, r *req, start time.Time, 
 		busy = append(busy, slots.Busy(evs, p.Loc)...)
 	}
 	for _, o := range rs {
-		if o != r && (o.State == Booking || o.State == Booked) {
+		if o != r && (o.State == Booking || o.State == Booked || o.State == Cancelling) {
 			if s, l, ok := slotenc.Parse(o.d.Slot); ok {
 				busy = append(busy, slots.Interval{Start: s, End: s.Add(l)})
 			}

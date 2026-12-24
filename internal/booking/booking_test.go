@@ -31,26 +31,42 @@ type fakeCal struct {
 	putBefore bool // PUT fails before it stores (crash before the write)
 	putAfter  bool // PUT stores, then the answer is lost (crash after the write)
 	puts      int
-	delDown   bool // DELETE fails
-	del412    bool // DELETE answers 412 (the object changed since the GET)
-	dels      []string
+	delDown   bool     // DELETE fails
+	del412    bool     // every DELETE answers 412
+	stale     int      // the next DELETEs answer 412, each as if the event changed (cancel)
+	delAfter  bool     // DELETE removes, then the answer is lost (crash after the delete)
+	delGone   bool     // the event goes between the GET and the DELETE (DELETE: 404)
+	dels      []string // collection/name of each event deleted
+	ifMatch   []string // the If-Match of each DELETE sent
+	etag      int      // bumped by each stale 412
 }
 
 func (f *fakeCal) Delete(_ context.Context, c, name, ifMatch string) error {
+	f.ifMatch = append(f.ifMatch, ifMatch)
 	if f.down || f.delDown {
 		return errors.New("down")
 	}
 	if ifMatch == "" {
 		return errors.New("delete without If-Match")
 	}
-	if f.del412 {
-		return caldav.ErrPrecondition
+	if f.delGone {
+		delete(f.objs, name)
 	}
 	if _, ok := f.objs[name]; !ok {
 		return caldav.ErrNotFound
 	}
+	if f.del412 || f.stale > 0 || ifMatch != fmt.Sprintf(`"%d"`, 1+f.etag) {
+		if f.stale > 0 {
+			f.stale--
+			f.etag++
+		}
+		return caldav.ErrPrecondition
+	}
 	delete(f.objs, name)
 	f.dels = append(f.dels, c+"/"+name)
+	if f.delAfter {
+		return errors.New("lost")
+	}
 	return nil
 }
 
@@ -90,7 +106,7 @@ func (f *fakeCal) Get(_ context.Context, c, name string) (*caldav.Object, error)
 	if !ok {
 		return nil, caldav.ErrNotFound
 	}
-	return &caldav.Object{Data: d, ETag: `"1"`}, nil
+	return &caldav.Object{Data: d, ETag: fmt.Sprintf(`"%d"`, 1+f.etag)}, nil
 }
 
 func (f *fakeCal) Put(_ context.Context, c, name, data, ifMatch string) (string, error) {
@@ -537,12 +553,13 @@ func TestConfirmToken(t *testing.T) {
 	wantState(t, g.byEmail(t, "guest@example.net"), ConfirmSent)
 }
 
-// Other entry types wait in incoming/ for their own parts.
+// Entry types whose parts are not built yet are dropped and counted; a
+// junk cancel is dropped as an unknown ID.
 func TestOtherEntriesDropped(t *testing.T) {
 	g := newRig(t)
 	rep := g.turn(t, g.entry(syncapi.Entry{Type: syncapi.TypeCancel, Token: "x"}), g.entry(syncapi.Entry{Type: syncapi.TypeNoMail, Token: "x"}),
 		g.entry(syncapi.Entry{Type: syncapi.TypeReschedule, Token: "x"}))
-	if rep.Dropped["not_built_cancel"] != 1 || rep.Dropped["not_built_nomail"] != 1 || rep.Dropped["not_built_reschedule"] != 1 || len(g.done) != 3 {
+	if rep.Dropped["unknown_id"] != 1 || rep.Dropped["not_built_nomail"] != 1 || rep.Dropped["not_built_reschedule"] != 1 || len(g.done) != 3 {
 		t.Errorf("%+v, done %v", rep, g.done)
 	}
 }

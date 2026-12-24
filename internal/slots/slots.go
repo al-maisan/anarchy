@@ -125,21 +125,29 @@ type Querier interface {
 const ReadMargin = 24 * time.Hour
 
 // Refresh reads the busy calendar and the bookings collection (one report
-// each) and returns the tenant's free slots, encoded. If either answer is
-// not expanded it returns no slots and the pause reason PauseNoExpand; any
-// other error returns no slots and no reason (the page goes stale).
-func Refresh(ctx context.Context, q Querier, busyCollection, bookingsCollection string, p Params, now time.Time) (slotenc.Encoded, string, error) {
+// each) and returns the tenant's free slots, encoded, and the UIDs found
+// in the bookings collection (for the gone-event pass, design 3.13). If
+// either answer is not expanded it returns no slots and the pause reason
+// PauseNoExpand; any other error returns no slots and no reason (the page
+// goes stale). The UIDs are nil unless both reads worked.
+func Refresh(ctx context.Context, q Querier, busyCollection, bookingsCollection string, p Params, now time.Time) (slotenc.Encoded, map[string]bool, string, error) {
 	from, to := now.Add(-ReadMargin), now.Add(p.Horizon+ReadMargin)
 	var events []caldav.Event
-	for _, c := range []string{busyCollection, bookingsCollection} {
+	seen := map[string]bool{}
+	for i, c := range []string{busyCollection, bookingsCollection} {
 		evs, err := q.Query(ctx, c, from, to)
 		if errors.Is(err, caldav.ErrNotExpanded) {
-			return slotenc.Encode(nil, p.Slot), PauseNoExpand, err
+			return slotenc.Encode(nil, p.Slot), nil, PauseNoExpand, err
 		}
 		if err != nil {
-			return slotenc.Encode(nil, p.Slot), "", err
+			return slotenc.Encode(nil, p.Slot), nil, "", err
 		}
 		events = append(events, evs...)
+		for _, e := range evs {
+			if i == 1 {
+				seen[e.UID] = true
+			}
+		}
 	}
-	return slotenc.Encode(Free(p, now, Busy(events, p.Loc)), p.Slot), "", nil
+	return slotenc.Encode(Free(p, now, Busy(events, p.Loc)), p.Slot), seen, "", nil
 }

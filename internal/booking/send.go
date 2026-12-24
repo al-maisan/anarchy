@@ -290,6 +290,38 @@ func (o *Outbox) build(j job) (msg []byte, to string, err error) {
 			return nil, "", err
 		}
 		m.Method = "REQUEST"
+	case MailCancel, MailCancelNotice:
+		if j.kind == MailCancel {
+			text, err = mail.CancelText(t.Title, t.DisplayName, slot, r.d.CancelHost, page)
+		} else {
+			m.To, m.ReplyTo = o.Notice, ""
+			text, err = mail.CancelNoticeText(t.Title, r.d.Name, r.d.Email, slot, r.d.CancelHost)
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		ev, err := eventOf(t, r, o.Now())
+		if err != nil {
+			return nil, "", err
+		}
+		ev.Cancel = true
+		if m.Calendar, err = ev.ICS("CANCEL"); err != nil {
+			return nil, "", err
+		}
+		m.Method = "CANCEL"
+	case MailGoneNotice:
+		m.To, m.ReplyTo = o.Notice, ""
+		text, err = mail.GoneNoticeText(t.Title, r.d.Name, r.d.Email, slot)
+	case MailCancelFailed:
+		p := keys.Cancel
+		if r.d.CancelHost { // the tenant cancelled: the failure goes to the tenant (3.19)
+			p, m.To, m.ReplyTo = keys.HostCancel, o.Notice, ""
+		}
+		var u string
+		if u, err = link("cancel", p, 0); err != nil {
+			return nil, "", err
+		}
+		text, err = mail.CancelFailedText(t.Title, slot, u)
 	case MailTaken:
 		text, err = mail.TakenText(t.Title, slot, page)
 	case MailFailed:
@@ -314,10 +346,9 @@ func (o *Outbox) build(j job) (msg []byte, to string, err error) {
 // (design 3.13: expired within the last day).
 const knownExpired = 24*time.Hour + confirmMailLate
 
-// Known lists the request IDs the api may accept a confirm for (design
-// 3.13): open requests, and expired ones within the last day, newest first,
-// at most max. Booked requests join with cancel and reschedule (#18, #23):
-// until then their entries would wait in incoming/ for good.
+// Known lists the request IDs the api may accept a confirm or cancel for
+// (design 3.13): open requests, booked and cancelling ones before their
+// start, and expired ones within the last day; newest first, at most max.
 func Known(store *core.Store, now time.Time, lifetime time.Duration, max int) ([]string, error) {
 	rs, err := loadAll(store)
 	if err != nil {
@@ -328,6 +359,10 @@ func Known(store *core.Store, now time.Time, lifetime time.Duration, max int) ([
 		switch r.State {
 		case New, ConfirmSent, Confirmed, Booking:
 			keep = append(keep, r)
+		case Booked, Cancelling:
+			if start, _, ok := slotenc.Parse(r.d.Slot); ok && now.Before(start) {
+				keep = append(keep, r)
+			}
 		case Expired:
 			if now.Before(time.UnixMilli(r.IntakeMS).Add(lifetime + knownExpired)) {
 				keep = append(keep, r)

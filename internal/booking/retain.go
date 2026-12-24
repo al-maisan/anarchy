@@ -36,8 +36,11 @@ type RetainReport struct {
 //     wrote (one event, UID = request ID, core's mark of the stored state)
 //     and only with If-Match on the ETag it read; without the key of the
 //     request's epoch the event and the state wait;
-//   - a booked, taken or failed request, Requests after the slot, a booked
-//     one only after its event is done.
+//   - a booked, taken, failed or cancelled request, Requests after the
+//     slot, a booked one only after its event is done (a cancelled one has
+//     no event left: the cancel removed it, or it was gone).
+//
+// A request in cancelling is never deleted: its event may still be there.
 //
 // Requests in any other state are never touched. One unreadable request
 // stops the whole clean-up of the tenant (no action on a partial view).
@@ -55,7 +58,7 @@ func Retain(ctx context.Context, t *Tenant, store *core.Store, cal Calendar, now
 			return rep, nil // the rest waits for the next turn
 		}
 		var end time.Time
-		if r.State == Booked || r.State == Taken || r.State == Failed {
+		if r.State == Booked || r.State == Taken || r.State == Failed || r.State == Cancelled {
 			start, slot, ok := slotenc.Parse(r.d.Slot)
 			if !ok {
 				rep.Alerts = append(rep.Alerts, "retain_bad_slot")
@@ -71,7 +74,7 @@ func Retain(ctx context.Context, t *Tenant, store *core.Store, cal Calendar, now
 				}
 				rep.States++
 			}
-		case Taken, Failed:
+		case Taken, Failed, Cancelled:
 			if !now.Before(end.Add(ret.Requests)) {
 				if err := store.Delete(r.ID); err != nil {
 					return rep, err

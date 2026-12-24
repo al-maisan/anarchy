@@ -206,3 +206,41 @@ func TestRadicaleAllDayAtConfirm(t *testing.T) {
 		})
 	}
 }
+
+// A cancel against the real server (#18): GET, DELETE with the server's
+// ETag, the event is gone, the request cancelled; a stale ETag gets the
+// server's 412 and the one retry with the new ETag works.
+func TestRadicaleCancel(t *testing.T) {
+	c := radicaleCal(t)
+	for i, slot := range []string{"2027-01-05T10:00Z/30", "2027-01-05T11:00Z/30"} {
+		g := newRig(t)
+		g.m.Cal = c
+		g.m.T.Busy, g.m.T.Bookings = radTenant+"/calendar", radTenant+"/bookings"
+		r := g.booked(t, "a@example.net", slot)
+		if i == 1 { // the tenant's app changed the event: the ETag the GET sees is not the one a DELETE first used
+			g.m.Cal = &staleDelete{Client: c}
+		}
+		g.turn(t, g.cancelEntry(t, r, "cancel"))
+		wantState(t, g.byEmail(t, "a@example.net"), Cancelled, MailCancel, MailCancelNotice)
+		if _, err := c.Get(context.Background(), g.m.T.Bookings, r.ID+".ics"); !errors.Is(err, caldav.ErrNotFound) {
+			t.Errorf("slot %s: event after the cancel: %v", slot, err)
+		}
+		if s, ok := g.m.Cal.(*staleDelete); ok && s.n != 2 {
+			t.Errorf("stale ETag: %d DELETEs, want 2", s.n)
+		}
+	}
+}
+
+// staleDelete sends its first DELETE with a wrong ETag, as if the event
+// had changed after the GET.
+type staleDelete struct {
+	*caldav.Client
+	n int
+}
+
+func (s *staleDelete) Delete(ctx context.Context, coll, name, ifMatch string) error {
+	if s.n++; s.n == 1 {
+		ifMatch = `"stale"`
+	}
+	return s.Client.Delete(ctx, coll, name, ifMatch)
+}

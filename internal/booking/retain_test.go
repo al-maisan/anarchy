@@ -62,6 +62,7 @@ func TestRetainBoundaries(t *testing.T) {
 	booked := g.stored(t, Booked, slotA, t0)
 	taken := g.stored(t, Taken, slotA, t0)
 	failed := g.stored(t, Failed, slotA, t0)
+	cancelled := g.stored(t, Cancelled, slotA, t0)
 	expired := g.stored(t, Expired, slotA, t0)
 	g.retain(t, t0.Add(2*day-time.Millisecond), ret)
 	if !g.has(expired.ID) {
@@ -72,11 +73,11 @@ func TestRetainBoundaries(t *testing.T) {
 		t.Fatalf("expired request at its time: %+v", rep)
 	}
 	g.retain(t, endA.Add(30*day-time.Millisecond), ret)
-	if !g.has(booked.ID) || !g.has(taken.ID) || !g.has(failed.ID) || g.cal.objs[booked.ID+".ics"] == "" || len(g.cal.dels) != 0 {
+	if !g.has(booked.ID) || !g.has(taken.ID) || !g.has(failed.ID) || !g.has(cancelled.ID) || g.cal.objs[booked.ID+".ics"] == "" || len(g.cal.dels) != 0 {
 		t.Fatal("deleted before the time")
 	}
 	rep = g.retain(t, endA.Add(30*day), ret)
-	if g.has(booked.ID) || g.has(taken.ID) || g.has(failed.ID) || rep.States != 3 || rep.Events != 1 {
+	if g.has(booked.ID) || g.has(taken.ID) || g.has(failed.ID) || g.has(cancelled.ID) || rep.States != 4 || rep.Events != 1 {
 		t.Fatalf("at the time: %+v", rep)
 	}
 	if strings.Join(g.cal.dels, ",") != "anna/bookings/"+booked.ID+".ics" || len(rep.Alerts) != 0 {
@@ -89,7 +90,7 @@ func TestRetainBoundaries(t *testing.T) {
 func TestRetainLeavesOpen(t *testing.T) {
 	g := newRig(t)
 	var ids []string
-	for _, s := range []string{New, ConfirmSent, Confirmed, Booking, "cancelling"} {
+	for _, s := range []string{New, ConfirmSent, Confirmed, Booking, Cancelling} {
 		ids = append(ids, g.stored(t, s, slotA, t0).ID)
 	}
 	future := g.stored(t, Booked, "2028-01-05T09:00Z/30", t0)

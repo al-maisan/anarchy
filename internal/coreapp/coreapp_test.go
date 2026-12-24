@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	netmail "net/mail"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -40,6 +41,7 @@ type fakeCal struct {
 	objs  map[string]string
 	down  bool
 	reads int
+	gets  int
 }
 
 func (f *fakeCal) Query(_ context.Context, c string, from, to time.Time) ([]caldav.Event, error) {
@@ -62,6 +64,7 @@ func (f *fakeCal) Query(_ context.Context, c string, from, to time.Time) ([]cald
 }
 
 func (f *fakeCal) Get(_ context.Context, _, name string) (*caldav.Object, error) {
+	f.gets++
 	if d, ok := f.objs[name]; ok {
 		return &caldav.Object{Data: d, ETag: `"1"`}, nil
 	}
@@ -235,7 +238,7 @@ func TestEndToEnd(t *testing.T) {
 	if err != nil || len(ids) == 0 {
 		t.Fatalf("slots %v %v", ids, err)
 	}
-	slot := ids[0]
+	slot := ids[len(ids)/2] // far from the minimum notice: still offered after the cancel
 	nonce, _ := syncapi.NewNonce()
 	if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeBook, Tenant: anna, Nonce: nonce, ID: "0f8fad5b-d9cb-469f-a165-70867728950e",
 		Slot: slot, Name: "Guest", Email: "guest@example.net"}); err != nil {
@@ -284,10 +287,40 @@ func TestEndToEnd(t *testing.T) {
 	if enc.Has(slot) {
 		t.Error("the booked slot is still offered")
 	}
+	if !g.api.Known(anna, id) {
+		t.Fatal("a booked request is not a known ID: its cancel link would be dropped")
+	}
+
+	// The guest cancels with the link of the booked mail: the event goes,
+	// the guest gets METHOD:CANCEL with SEQUENCE 1, the tenant a notice,
+	// and the slot is offered again.
+	c := cancelRe.FindStringSubmatch(g.relay.mails[1])
+	if c == nil || !strings.HasPrefix(c[1], id) {
+		t.Fatalf("no cancel link in the booked mail:\n%s", g.relay.mails[1])
+	}
+	nonce, _ = syncapi.NewNonce()
+	if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeCancel, Tenant: anna, Nonce: nonce, Token: c[1]}); err != nil {
+		t.Fatal(err)
+	}
+	g.now = g.now.Add(time.Minute)
+	g.run(t)
+	if _, ok := g.cal.objs[id+".ics"]; ok {
+		t.Fatal("event still there after the cancel")
+	}
+	if len(g.relay.mails) != 5 || g.relay.to[3] != "guest@example.net" || g.relay.to[4] != "anna@example.org" ||
+		!strings.Contains(g.relay.mails[3], "METHOD:CANCEL") || !strings.Contains(g.relay.mails[3], "SEQUENCE:1") ||
+		!strings.Contains(g.relay.mails[3], "STATUS:CANCELLED") || !strings.Contains(g.relay.mails[4], "The guest cancelled") {
+		t.Fatalf("mails after the cancel: %v", g.relay.to)
+	}
+	if _, enc, _ = g.data(t); !enc.Has(slot) {
+		t.Error("the cancelled slot is not offered again")
+	}
 	if g.api.Known(anna, id) {
-		t.Error("a booked request is still a known ID (no cancel yet)")
+		t.Error("a cancelled request is still a known ID")
 	}
 }
+
+var cancelRe = regexp.MustCompile(`/` + anna + `/cancel#t=([0-9a-f-]{36}\.[A-Za-z0-9_-]{43})`)
 
 func mustStore(t *testing.T, g *rig) *core.Store {
 	t.Helper()
@@ -473,9 +506,10 @@ func formOnlyToken() string {
 	return id + "." + strings.Repeat("A", 43)
 }
 
-// Entries the machine cannot apply yet (cancel, reschedule, never-mail)
-// are dropped: more junk of each kind than incoming/ holds for a tenant
-// neither stays there nor blocks a booking.
+// Junk link entries (a cancel for no request, and reschedule and
+// never-mail, which the machine cannot apply yet) are dropped: more junk
+// of each kind than incoming/ holds for a tenant neither stays there nor
+// blocks a booking.
 func TestJunkEntriesDropped(t *testing.T) {
 	for _, typ := range []string{syncapi.TypeCancel, syncapi.TypeReschedule, syncapi.TypeNoMail} {
 		t.Run(typ, func(t *testing.T) {
@@ -565,5 +599,182 @@ func TestSendWithUnchangedData(t *testing.T) {
 	g.run(t)
 	if cs.pushes != pushes || len(g.relay.mails) != 2 {
 		t.Errorf("%d pushes (want %d), %d mails (want 2)", cs.pushes, pushes, len(g.relay.mails))
+	}
+}
+
+// readmeClear returns a run of the gone_mass clearing line of
+// examples/README.md on file p and lock file lk: the line as written,
+// without its sudo, with the two paths replaced.
+func readmeClear(t *testing.T, p, lk string) func() string {
+	t.Helper()
+	rd, err := os.ReadFile("../../examples/README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head = "`f=/var/lib/anarchy/tenants/<name>/core.json; sudo -u anarchy-core flock -n /var/lib/anarchy/lock sh -c '"
+	i := strings.Index(string(rd), head)
+	if i < 0 || strings.Count(string(rd), head) != 1 {
+		t.Fatal("examples/README.md: no single gone_mass clearing line")
+	}
+	line, _, _ := strings.Cut(string(rd)[i+1:], "`")
+	line = strings.Replace(line, "/var/lib/anarchy/tenants/<name>/core.json", p, 1)
+	line = strings.Replace(line, "sudo -u anarchy-core flock -n /var/lib/anarchy/lock", "flock -n "+lk, 1)
+	return func() string {
+		out, err := exec.Command("sh", "-c", line).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v", out, err)
+		}
+		return string(out)
+	}
+}
+
+func sameFile(t *testing.T, p string, b []byte) bool {
+	t.Helper()
+	now, err := os.ReadFile(p)
+	return err == nil && string(now) == string(b)
+}
+
+// bookVia books slot for email through the api, the way a guest does, and
+// returns the request ID.
+func (g *rig) bookVia(t *testing.T, slot, email string) string {
+	t.Helper()
+	nonce, _ := syncapi.NewNonce()
+	bid, _ := keys.NewRequestID()
+	if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeBook, Tenant: anna, Nonce: nonce, ID: bid, Slot: slot, Name: "Guest", Email: email}); err != nil {
+		t.Fatal(err)
+	}
+	n := len(g.relay.mails)
+	g.now = g.now.Add(time.Second)
+	g.run(t)
+	if len(g.relay.mails) != n+1 {
+		t.Fatalf("no confirm mail for %s", email)
+	}
+	m := confirmRe.FindStringSubmatch(g.relay.mails[n])
+	nonce, _ = syncapi.NewNonce()
+	if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeConfirm, Tenant: anna, Nonce: nonce, Token: m[1]}); err != nil {
+		t.Fatal(err)
+	}
+	g.now = g.now.Add(time.Second)
+	g.run(t)
+	return strings.SplitN(m[1], ".", 2)[0]
+}
+
+// The gone pass runs on the slot refresh's read: one gone event cancels
+// its booking with a notice to the tenant only; three in one pass change
+// nothing, pause the page with gone_mass, and it stays paused.
+func TestGonePass(t *testing.T) {
+	g := newRig(t)
+	g.run(t)
+	_, enc, _ := g.data(t)
+	ids, _ := enc.Expand()
+	id := g.bookVia(t, ids[len(ids)/2], "a@example.net") // far from the minimum notice
+	delete(g.cal.objs, id+".ics")
+	n := len(g.relay.mails)
+	g.now = g.now.Add(5 * time.Minute)
+	g.run(t)
+	if len(g.relay.mails) != n+1 || g.relay.to[n] != "anna@example.org" || !strings.Contains(g.relay.mails[n], "was not told") {
+		t.Fatalf("gone notice: %v", g.relay.to[n:])
+	}
+	r, err := mustStore(t, g).Load(id)
+	if err != nil || r.State != booking.Cancelled {
+		t.Fatalf("gone booking: %+v %v", r, err)
+	}
+
+	g = newRig(t)
+	g.run(t)
+	_, enc, _ = g.data(t)
+	ids, _ = enc.Expand()
+	var three []string
+	for i, e := range []string{"a@example.net", "b@example.net", "c@example.net"} {
+		three = append(three, g.bookVia(t, ids[len(ids)/2+i*4], e))
+	}
+	saved := map[string]string{}
+	for _, id := range three {
+		saved[id+".ics"] = g.cal.objs[id+".ics"]
+		delete(g.cal.objs, id+".ics")
+	}
+	var log strings.Builder
+	g.app.Log = &log
+	n = len(g.relay.mails)
+	for i := 0; i < 2; i++ { // and it stays so on the next refresh, without a new pass
+		g.now = g.now.Add(5 * time.Minute)
+		gets := g.cal.gets
+		g.run(t)
+		if i == 1 && g.cal.gets != gets {
+			t.Errorf("a gone pass ran while gone_mass is set: %d GETs", g.cal.gets-gets)
+		}
+		if st, _, _ := g.data(t); strings.Join(st.Paused, ",") != booking.PauseGoneMass {
+			t.Errorf("run %d: paused %v, want gone_mass", i, st.Paused)
+		}
+	}
+	for _, id := range three {
+		if r, _ := mustStore(t, g).Load(id); r.State != booking.Booked {
+			t.Errorf("mass gone changed %s: %s", id, r.State)
+		}
+	}
+	if len(g.relay.mails) != n {
+		t.Errorf("mails after a mass gone: %v", g.relay.to[n:])
+	}
+	// The alert names the step that clears the pause, once, without the
+	// tenant's name.
+	want := `alert gone_mass: restore the missing events, then remove "gone_mass" from tenants/<name>/core.json in the state directory as anarchy-core with core's lock held, see examples/README.md`
+	if strings.Count(log.String(), want) != 1 || strings.Contains(log.String(), anna) {
+		t.Errorf("log:\n%s", log.String())
+	}
+	// The step of examples/README.md, its own shell line (without sudo, on
+	// this rig's paths): refused while core's lock is held, then it clears;
+	// a second run finds no key and says so. Each refusal leaves the file
+	// as it was. With the events restored, the pause is gone and nothing
+	// is cancelled.
+	for k, v := range saved {
+		g.cal.objs[k] = v
+	}
+	p := filepath.Join(g.app.StateDir, "tenants", anna, "core.json")
+	clear := readmeClear(t, p, filepath.Join(g.app.StateDir, "lock"))
+	b, err := os.ReadFile(p)
+	if err != nil || strings.Count(string(b), `,"gone_mass":true`) != 1 {
+		t.Fatalf("core.json %s %v", b, err)
+	}
+	unlock, err := core.Lock(filepath.Join(g.app.StateDir, "lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out := clear(); out != "NOT cleared\n" || !sameFile(t, p, b) {
+		t.Errorf("lock held: %q", out)
+	}
+	unlock()
+	if out := clear(); out != "cleared\n" {
+		t.Fatalf("clear: %q", out)
+	}
+	if b, _ = os.ReadFile(p); strings.Contains(string(b), "gone_mass") {
+		t.Fatalf("still in core.json: %s", b)
+	}
+	if out := clear(); out != "NOT cleared\n" || !sameFile(t, p, b) {
+		t.Errorf("no key: %q", out)
+	}
+	// The key twice (JSON takes the last): one sed removes one, the check
+	// after it says so.
+	twice := strings.Replace(string(b), `"slots"`, `"gone_mass":true,"gone_mass":true,"slots"`, 1)
+	if strings.Count(twice, `,"gone_mass":true`) != 2 {
+		t.Fatalf("setup: %s", twice)
+	}
+	if err := os.WriteFile(p, []byte(twice), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out := clear(); out != "NOT cleared\n" {
+		t.Errorf("key twice: %q", out)
+	}
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	g.now = g.now.Add(5 * time.Minute)
+	g.run(t)
+	if st, _, _ := g.data(t); len(st.Paused) != 0 {
+		t.Errorf("after the clear: paused %v", st.Paused)
+	}
+	for _, id := range three {
+		if r, _ := mustStore(t, g).Load(id); r.State != booking.Booked {
+			t.Errorf("after the clear %s: %s", id, r.State)
+		}
 	}
 }

@@ -156,6 +156,59 @@ func ReplacedText(title, pageURL string) (Text, error) {
 	}, nil
 }
 
+// CancelText tells the guest that the booking is cancelled (it carries
+// the event with METHOD:CANCEL); byHost says the tenant cancelled it.
+func CancelText(title, host string, s Slot, byHost bool, pageURL string) (Text, error) {
+	if err := links(pageURL); err != nil {
+		return Text{}, err
+	}
+	who := "You cancelled your booking with " + host + ":"
+	if byHost {
+		who = "The host cancelled your booking with " + host + ":"
+	}
+	return Text{
+		Subject: "Cancelled: " + title,
+		Body:    who + "\n\n  " + title + "\n  " + s.String() + "\n\nTo book another time:\n  " + pageURL + "\n",
+	}, nil
+}
+
+// CancelNoticeText tells the tenant that a booking was cancelled, and by
+// whom.
+func CancelNoticeText(title, guestName, guestEmail string, s Slot, byHost bool) (Text, error) {
+	who := "The guest cancelled a booking on your page " + title + ":"
+	if byHost {
+		who = "You cancelled a booking on your page " + title + " (the guest is told):"
+	}
+	return Text{
+		Subject: "Booking cancelled: " + title,
+		Body:    who + "\n\n  " + s.String() + "\n  Guest: " + guestName + " <" + guestEmail + ">\n",
+	}, nil
+}
+
+// GoneNoticeText tells the tenant that a booking's event is gone from the
+// bookings collection, so the booking was cancelled and the guest was not
+// told (design 3.5 step 1).
+func GoneNoticeText(title, guestName, guestEmail string, s Slot) (Text, error) {
+	return Text{
+		Subject: "Booking removed: " + title,
+		Body: "The event of this booking on your page " + title + " was removed from the calendar, so the booking is cancelled:\n\n  " +
+			s.String() + "\n  Guest: " + guestName + " <" + guestEmail + ">\n\nThe guest was not told. To tell them, write to them yourself.\n",
+	}, nil
+}
+
+// CancelFailedText tells whoever cancelled that the cancel could not be
+// made in time (design 3.12): the booking stands, the link still works.
+func CancelFailedText(title string, s Slot, cancelURL string) (Text, error) {
+	if err := links(cancelURL); err != nil {
+		return Text{}, err
+	}
+	return Text{
+		Subject: "Not cancelled: " + title,
+		Body: "The booking could not be cancelled, so it still stands:\n\n  " + title + "\n  " + s.String() +
+			"\n\nPlease try again, or reply to this mail:\n  " + cancelURL + "\n",
+	}, nil
+}
+
 // EventText is the summary and description of a booking event (design 3.5
 // step 4): the summary is the page title only, the guest's data is in the
 // description (the iCalendar writer escapes it).
