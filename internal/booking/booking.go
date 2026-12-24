@@ -429,7 +429,8 @@ func (m *Machine) book(ctx context.Context, rs []*req, r *req, rep *Report) erro
 func (m *Machine) free(ctx context.Context, rs []*req, r *req, start time.Time, slot time.Duration) (bool, error) {
 	now := m.Now()
 	p := m.T.Params
-	from, to := start.Add(-p.Buffer), start.Add(slot+p.Buffer)
+	// Free below keeps only what really overlaps the slot and its buffer.
+	from, to := start.Add(-p.Buffer-slots.ReadMargin), start.Add(slot+p.Buffer+slots.ReadMargin)
 	var busy []slots.Interval
 	for _, c := range []string{m.T.Busy, m.T.Bookings} {
 		evs, err := m.Cal.Query(ctx, c, from, to)

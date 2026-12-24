@@ -170,3 +170,39 @@ func TestRadicaleRetain(t *testing.T) {
 		}
 	}
 }
+
+// The confirm-time read sees an all-day event that a real Radicale matches
+// by its UTC dates, on both sides of UTC: one event on 2027-01-07 blocks
+// local 09:00 that day in UTC+14 (2027-01-06T19:00Z) and local 17:00 in
+// UTC-11 (2027-01-08T04:00Z).
+func TestRadicaleAllDayAtConfirm(t *testing.T) {
+	c := radicaleCal(t)
+	tc, err := caldav.NewClient(os.Getenv("ANARCHY_RADICALE_URL"), radTenant, os.Getenv("ANARCHY_RADICALE_PASSWORD"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, z := range []struct{ zone, slot string }{
+		{"Pacific/Kiritimati", "2027-01-06T19:00Z/30"},
+		{"Pacific/Pago_Pago", "2027-01-08T04:00Z/30"},
+	} {
+		t.Run(z.zone, func(t *testing.T) {
+			g := newRig(t)
+			g.m.Cal = c
+			g.m.T.Busy, g.m.T.Bookings = radTenant+"/calendar", radTenant+"/bookings"
+			loc, err := time.LoadLocation(z.zone)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.m.T.Params.Loc = loc
+			r := g.request(t, "guest@example.net", z.slot) // offered before the event exists
+			if _, err := tc.Put(context.Background(), g.m.T.Busy, "allday-20270107.ics",
+				"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//test//EN\r\nBEGIN:VEVENT\r\nUID:allday-20270107\r\n"+
+					"DTSTAMP:20270101T000000Z\r\nDTSTART;VALUE=DATE:20270107\r\nDTEND;VALUE=DATE:20270108\r\n"+
+					"SUMMARY:away\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n", ""); err != nil && !errors.Is(err, caldav.ErrPrecondition) {
+				t.Fatal(err)
+			}
+			g.turn(t, g.confirmEntry(t, r))
+			wantState(t, g.byEmail(t, "guest@example.net"), Taken, MailTaken)
+		})
+	}
+}

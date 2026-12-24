@@ -71,7 +71,11 @@ func (f *fakeCal) Query(_ context.Context, c string, from, to time.Time) ([]cald
 	}
 	var out []caldav.Event // like a time-range REPORT: only what overlaps
 	for _, e := range evs {
-		if e.Start.Before(to) && e.End.After(from) {
+		s, t := e.Start, e.End
+		if e.AllDay { // the server matches all-day dates as UTC days
+			s, t = e.StartDate, e.EndDate
+		}
+		if s.Before(to) && t.After(from) {
 			out = append(out, e)
 		}
 	}
@@ -727,6 +731,30 @@ func TestBufferRead(t *testing.T) {
 	g.cal.busy = []caldav.Event{{Start: time.Date(2027, 1, 5, 9, 35, 0, 0, time.UTC), End: time.Date(2027, 1, 5, 10, 0, 0, 0, time.UTC)}}
 	g.turn(t, g.confirmEntry(t, r))
 	wantState(t, g.byEmail(t, "guest@example.net"), Taken)
+}
+
+// The fresh read sees an all-day event that blocks the slot's local date,
+// on both sides of UTC: the server matches its dates as UTC days, which
+// can lie a day off the slot's UTC time.
+func TestAllDayRead(t *testing.T) {
+	for _, tc := range []struct{ zone, slot, day string }{
+		{"Pacific/Kiritimati", "2027-01-04T19:00Z/30", "2027-01-05"}, // UTC+14: local 2027-01-05 09:00
+		{"Pacific/Pago_Pago", "2027-01-05T04:00Z/30", "2027-01-04"},  // UTC-11: local 2027-01-04 17:00
+	} {
+		t.Run(tc.zone, func(t *testing.T) {
+			g := newRig(t)
+			loc, err := time.LoadLocation(tc.zone)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.m.T.Params.Loc = loc
+			r := g.request(t, "guest@example.net", tc.slot)
+			d, _ := time.Parse(time.DateOnly, tc.day)
+			g.cal.busy = []caldav.Event{{AllDay: true, StartDate: d, EndDate: d.AddDate(0, 0, 1)}}
+			g.turn(t, g.confirmEntry(t, r))
+			wantState(t, g.byEmail(t, "guest@example.net"), Taken)
+		})
+	}
 }
 
 // Waiting confirmed requests are resumed in confirm order (3.13 (c)), not

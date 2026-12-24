@@ -119,13 +119,17 @@ type Querier interface {
 	Query(ctx context.Context, collection string, from, to time.Time) ([]caldav.Event, error)
 }
 
+// ReadMargin widens every busy read on both sides: the server matches an
+// all-day event by its dates as UTC days, zones are up to 14 h from UTC,
+// and Busy moves the dates to the tenant's zone. The buffer is covered too.
+const ReadMargin = 24 * time.Hour
+
 // Refresh reads the busy calendar and the bookings collection (one report
 // each) and returns the tenant's free slots, encoded. If either answer is
 // not expanded it returns no slots and the pause reason PauseNoExpand; any
 // other error returns no slots and no reason (the page goes stale).
 func Refresh(ctx context.Context, q Querier, busyCollection, bookingsCollection string, p Params, now time.Time) (slotenc.Encoded, string, error) {
-	// A day more on both sides, so all-day events and the buffer are seen.
-	from, to := now.Add(-24*time.Hour), now.Add(p.Horizon+24*time.Hour)
+	from, to := now.Add(-ReadMargin), now.Add(p.Horizon+ReadMargin)
 	var events []caldav.Event
 	for _, c := range []string{busyCollection, bookingsCollection} {
 		evs, err := q.Query(ctx, c, from, to)
