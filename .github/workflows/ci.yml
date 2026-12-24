@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# Rules (design 7): hosted runners only, no pull_request_target, read-only
-# token, actions pinned by commit hash, no secrets, no deploy jobs, never
-# print the environment.
+# Rules (design 7): hosted runners only, pinned runner image, no
+# pull_request_target, a token without permissions, actions pinned by commit
+# hash, no secrets, no deploy jobs, never print the environment.
 name: ci
 
 on:
@@ -16,8 +16,9 @@ on:
   schedule:
     - cron: "17 4 * * *"
 
-permissions:
-  contents: read
+# Default-deny: no job gets a permission (the repository is public, so
+# checkout needs none).
+permissions: {}
 
 # The Go cache (build and module cache) is written only by the `checks` job
 # on main (push or schedule), never by a PR run, so a PR can neither plant
@@ -26,7 +27,7 @@ permissions:
 # restored cache never stands in for running a test.
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -63,7 +64,7 @@ jobs:
           key: ${{ steps.gocache.outputs.cache-primary-key }}
 
   scripts:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,7 +86,7 @@ jobs:
   # The fuzz targets in 4 parallel shards; every target still gets the full
   # FUZZTIME. A failing shard does not cancel the others.
   fuzz:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
@@ -123,7 +124,7 @@ jobs:
   # Two builds of HEAD must be byte-identical; no cache, so the modules are
   # downloaded fresh and checked against go.sum.
   repro:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,7 +140,7 @@ jobs:
   # most 1.5, the nft table loads and the rules check fails closed, the
   # Caddyfile is valid. Every tool is required here (REQUIRE_TOOLS=1).
   examples:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -158,7 +159,7 @@ jobs:
   # version (scripts/radicale/requirements.txt, installed by hash), the
   # shipped rights file, synthetic users, 127.0.0.1 only. No secret.
   radicale:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -182,7 +183,7 @@ jobs:
   # AppArmor refuses; the test pages are synthetic, so it runs without it.
   # The grep makes a skipped test (no Chrome) fail the job.
   web:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -209,7 +210,7 @@ jobs:
   test:
     if: always()
     needs: [checks, scripts, fuzz, repro, examples, radicale, web]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - env:
@@ -219,7 +220,7 @@ jobs:
           for r in $RESULTS; do [ "$r" = success ] || exit 1; done
 
   secrets:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -228,8 +229,11 @@ jobs:
           persist-credentials: false
       - run: make secrets
 
+  # Scheduled and on main only, never on a PR: it is the one job with the
+  # token in its environment. Skipped on a PR, so the required check passes.
   vulnerability-reporting:
-    runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -238,5 +242,5 @@ jobs:
       - run: scripts/check-pvr.sh "$REPO"
         env:
           REPO: ${{ github.repository }}
-          # Read-only (permissions above); avoids the anonymous rate limit.
+          # Without permissions (above); avoids the anonymous rate limit.
           GH_TOKEN: ${{ github.token }}

@@ -4,7 +4,7 @@
 # Fails unless private vulnerability reporting is on for the repository
 # (design 7). For a public repository the API answers without a token, but
 # anonymous calls from shared CI runners hit the rate limit; so a token in
-# GH_TOKEN (CI: the job's read-only GITHUB_TOKEN) is sent when set. The token
+# GH_TOKEN (CI: the job's GITHUB_TOKEN, no permissions) is sent when set. The token
 # goes to curl through a file, never on the command line.
 # Usage: check-pvr.sh <owner/repo>
 set -eu
