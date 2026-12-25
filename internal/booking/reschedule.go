@@ -33,7 +33,7 @@ const (
 	hostMail            = "_host"            // suffix: the same mail to the tenant (a host move or link)
 
 	movePuts     = 3             // PUTs per move
-	moveDeadline = 2 * time.Hour // after the start of a move; never past the old start
+	moveDeadline = 2 * time.Hour // after the start of a move; never past the old or the new start
 	moveTries    = 5             // reschedule entries per request per day
 	oldLinks     = 3             // older generations whose links get the "use your latest mail" mail
 	mailDay      = 24 * time.Hour
@@ -141,6 +141,17 @@ func (m *Machine) reschedule(ctx context.Context, rs []*req, p core.Pending, rep
 		rep.drop("taken") // no mail: the page says "the time may be taken"
 		return m.save(r)
 	}
+	// The calendar reads take time: check both starts again by the clock
+	// now, so no move begins that could send no PUT.
+	switch late := m.Now(); {
+	case !late.Add(m.T.MoveNotice).Before(start):
+		notify(&r.d, MailMoveLate, actor, late)
+		rep.drop(MailMoveLate)
+		return m.save(r)
+	case !late.Before(to):
+		rep.drop("slot") // started: no mail, as for a slot no longer offered
+		return m.save(r)
+	}
 	r.State = Rescheduling
 	r.d.Move = &Move{From: r.d.Slot, To: p.Entry.Slot, ETag: o.ETag, PutAttempts: 1, StartedMS: now.UnixMilli(), Actor: actor}
 	if err := m.save(r); err != nil {
@@ -227,7 +238,8 @@ func target(r *req) *req {
 	return &req{r.Request, d}
 }
 
-// movePut writes the whole event of the target state with If-Match.
+// movePut writes the whole event of the target state with If-Match. Its
+// callers check the starts (reschedule) or the deadline (moveDecide).
 func (m *Machine) movePut(ctx context.Context, r *req, rep *Report) error {
 	data, err := m.event(target(r))
 	if err != nil {
@@ -271,10 +283,14 @@ func (m *Machine) moveDecide(ctx context.Context, r *req, rep *Report) error {
 	return m.moveEnd(ctx, r, rep, MailMoveFailed)
 }
 
+// moveDeadline: no PUT once either slot has started (a PUT into a started
+// target would move the booking into the past, its mails dropped as past).
 func (m *Machine) moveDeadline(r *req) time.Time {
 	d := time.UnixMilli(r.d.Move.StartedMS).Add(moveDeadline)
-	if s, _, ok := slotenc.Parse(r.d.Move.From); ok && s.Before(d) {
-		return s
+	for _, id := range []string{r.d.Move.From, r.d.Move.To} {
+		if s, _, ok := slotenc.Parse(id); ok && s.Before(d) {
+			d = s
+		}
 	}
 	return d
 }

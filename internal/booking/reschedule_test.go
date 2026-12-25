@@ -24,13 +24,15 @@ const (
 var errLost = errors.New("lost") // a PUT that stored the event, then the answer was lost
 
 // moveCal answers the next If-Match PUTs with putErrs (a 412 also changes
-// the ETag; errLost stores first) and runs hook before each answer; crash
-// panics at the named call, as if core stopped there.
+// the ETag; errLost stores first) and runs hook before each answer; qhook
+// runs at each query (a slow calendar); crash panics at the named call, as
+// if core stopped there.
 type moveCal struct {
 	*fakeCal
 	putErrs []error
 	ifMatch []string
 	hook    func()
+	qhook   func()
 	crash   string // "query", "put" (before it stores) or "put_after" (after it stores)
 	badGet  string // the GET of this object fails (not a 404)
 }
@@ -45,6 +47,9 @@ func (c *moveCal) Get(ctx context.Context, coll, name string) (*caldav.Object, e
 func (c *moveCal) Query(ctx context.Context, coll string, from, to time.Time) ([]caldav.Event, error) {
 	if c.crash == "query" && coll == "anna/calendar" {
 		panic("crash")
+	}
+	if c.qhook != nil {
+		c.qhook()
 	}
 	return c.fakeCal.Query(ctx, coll, from, to)
 }
@@ -529,6 +534,80 @@ func TestMoveDeadline(t *testing.T) {
 		wantState(t, g.byEmail(t, r.d.Email), Booked, MailMoveFailed)
 		if len(c.ifMatch) != 1 {
 			t.Errorf("near %v: PUT after the deadline: %v", nearStart, c.ifMatch)
+		}
+	}
+}
+
+// The deadline is never past the new start either (minimum notice 0).
+// CalDAV down after the first PUT, back at the given time: a PUT just
+// before the target starts, none from its start on (the move ends at the
+// old slot with "could not move").
+func TestMoveDeadlineTarget(t *testing.T) {
+	to, _, _ := slotenc.Parse(slotB)
+	for _, back := range []time.Duration{-time.Millisecond, 0, 40 * time.Minute} {
+		g, c := moveRig(t)
+		g.m.T.Params.MinNotice, g.m.T.MoveNotice = 0, 0
+		r := g.booked(t, "guest@example.net", slotC)
+		g.now = to.Add(-5 * time.Minute)
+		c.putErrs = []error{errors.New("500")}
+		c.hook = func() { g.cal.getDown = true }
+		g.turn(t, g.moveEntry(t, r, keys.Reschedule, 0, slotB))
+		c.hook = nil
+		g.now = to.Add(back)
+		g.cal.getDown = false
+		g.turn(t)
+		got := g.byEmail(t, r.d.Email)
+		if back < 0 {
+			g.wantMoved(t, got, slotB, 1, 1)
+			if len(c.ifMatch) != 2 {
+				t.Errorf("back %v: PUTs %v, want 2", back, c.ifMatch)
+			}
+			continue
+		}
+		wantState(t, got, Booked, MailMoveFailed)
+		if got.d.Slot != slotC || g.eventAt(t, got) != slotC || len(c.ifMatch) != 1 {
+			t.Errorf("back %v: moved into a started slot: slot %s event %s PUTs %v", back, got.d.Slot, g.eventAt(t, got), c.ifMatch)
+		}
+	}
+}
+
+// The calendar reads take time (each query 4 s here), so the starts are
+// checked again before the move begins (minimum notice and notice for
+// moving 0): the target or the old slot starts during the reads → no move,
+// no PUT ("slot", no mail; "too late" mail); 1 ms before → moved.
+func TestMoveStartsDuringReads(t *testing.T) {
+	to, _, _ := slotenc.Parse(slotB)
+	old, _, _ := slotenc.Parse(slotC)
+	for _, tc := range []struct {
+		name         string
+		booked, move string
+		start        time.Time
+		lag          time.Duration
+		drop         string
+		mails        []string
+	}{
+		{"target 1ms before", slotC, slotB, to, -time.Millisecond, "", []string{MailMoved, MailMovedNotice}},
+		{"target at start", slotC, slotB, to, 0, "slot", nil},
+		{"target past start", slotC, slotB, to, time.Second, "slot", nil},
+		{"old at start", slotC, "2027-01-05T15:00Z/30", old, 0, MailMoveLate, []string{MailMoveLate}},
+	} {
+		g, c := moveRig(t)
+		g.m.T.Params.MinNotice, g.m.T.MoveNotice = 0, 0
+		r := g.booked(t, "guest@example.net", tc.booked)
+		g.now = tc.start.Add(tc.lag - 8*time.Second) // two queries: +8 s
+		c.qhook = func() { g.now = g.now.Add(4 * time.Second) }
+		rep := g.turn(t, g.moveEntry(t, r, keys.Reschedule, 0, tc.move))
+		c.qhook = nil
+		got := g.byEmail(t, r.d.Email)
+		if tc.drop == "" {
+			if rep.Moved != 1 || len(c.ifMatch) != 1 {
+				t.Errorf("%s: %+v PUTs %v", tc.name, rep, c.ifMatch)
+			}
+			continue
+		}
+		wantState(t, got, Booked, tc.mails...)
+		if rep.Dropped[tc.drop] != 1 || got.d.Move != nil || got.d.Slot != tc.booked || len(c.ifMatch) != 0 || len(got.d.Mails) != 3+len(tc.mails) {
+			t.Errorf("%s: %+v state %+v PUTs %v mails %v", tc.name, rep, got.d.Move, c.ifMatch, got.d.Mails)
 		}
 	}
 }
