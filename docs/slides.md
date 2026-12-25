@@ -43,7 +43,7 @@ A booking page like Google Calendar's appointment schedule, but self-hosted.
 - The appointment lands in the tenant's calendar on the operator's local **Radicale**.
 - Guests can **cancel and reschedule**. Each booking can get its own **video room** (optional).
 - One operator serves **up to 100 invited people**. No central service, no telemetry.
-- Status: **designed, not yet implemented**.
+- Status: **partly implemented** (the README says what works today).
 
 | In scope | Not in scope |
 |---|---|
@@ -642,7 +642,7 @@ Design sections [7](design.md#7-repository-and-process) and [11](design.md#11-pr
 
 ## Effort and status
 
-- Status: **designed, not yet implemented**. The public design gives no time estimate.
+- Status: **partly implemented** (the README says what works today). The public design gives no time estimate.
 - Already checked: Radicale 3.5.3 source and the six-rule rights file in a throwaway set-up; systemd options on a Debian 13 host; invite, move and cancel in Gmail; a Radicale load test with 100 tenants.
 - Still to verify before go-live:
   - invites, moves and cancels in Outlook and Apple Mail (iCloud);
@@ -654,7 +654,7 @@ Design sections [7](design.md#7-repository-and-process) and [11](design.md#11-pr
 
 <details><summary>Notes</summary>
 
-Design section [10](design.md#10-verification-status-as-of-2026-12-19), "Verification status". The full "not verified" list is longer; these are the items a new developer is most likely to work on first.
+Design section [10](design.md#10-verification-status-as-of-2026-12-25), "Verification status". The full "not verified" list is longer; these are the items a new developer is most likely to work on first.
 
 </details>
 

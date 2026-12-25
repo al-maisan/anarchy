@@ -51,6 +51,24 @@ Switch Radicale once to it (`[rights] type = from_file`,
 once; adding a tenant never changes it. Own rules go after the third rule,
 at your own risk. `make radicale` runs the rights tests against it.
 
+## Adding a page by hand
+
+Until `anarchyctl tenant add` and `set` exist (#25), root does this for a
+page `<name>` (3 to 30 characters of `a-z`, `0-9`, `-`):
+
+1. Radicale: the user `<name>` and the service user `svc_<name>` in
+   Radicale's users file, and the two calendar collections
+   `<name>/calendar` and `<name>/bookings`, created as the user `<name>`.
+   Core creates neither.
+2. The service user's password, one line, in
+   `/etc/anarchy/credentials/radicale/svc_<name>` (root only, like the
+   other credentials).
+3. The tenant file `/etc/anarchy/tenants/<name>.toml` from
+   `tenant.example.toml`, owner `root:anarchy-core`, mode `0640`. Core
+   does not check owner or mode: a file others can write lets them change
+   the page.
+4. `anarchyctl check`.
+
 ## Clearing `gone_mass`
 
 When one gone-event pass finds more than 2 booked events missing from a

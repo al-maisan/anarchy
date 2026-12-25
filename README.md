@@ -2,16 +2,79 @@
 
 # anarchy
 
-A self-hosted booking page for CalDAV calendars: guests pick a free slot,
-confirm by email, and the appointment lands in the host's calendar.
+A self-hosted booking page for CalDAV calendars on Radicale: guests pick a
+free slot, confirm by email, and the appointment lands in the host's
+calendar.
 Built for people who run their own server and want to offer calendars and
 booking pages to their circle, without tracking and without a big platform.
 
-**Status:** in development, not usable yet. The design is in
-[`docs/design.md`](docs/design.md); the work is tracked in the
-[v1 epic](https://github.com/al-maisan/anarchy/issues/2).
+## Status
 
-## Build
+In development, **not ready for real use yet**. There is no release and no
+install guide. The tags `v0.1.0` and `v0.2.0` only mark finished phases of
+the [v1 epic](https://github.com/al-maisan/anarchy/issues/2).
+
+Works today, on one host:
+
+- A guest books a slot, confirms by email, cancels, reschedules, and can
+  ask to never get mail again.
+- The host can move or cancel a booking with the links in the notice mail.
+- Booking limits, mail budgets and the clean-up of old data.
+- The CLI: `check`, `cancel --request`, `tenant pause` / `resume`,
+  `nomail --remove`, `resume --accept-clock`, `migrate` (there is only one
+  state version so far, so it has nothing to upgrade yet).
+
+How this is tested: CI runs confirm, cancel, move, the clean-up of old
+events and `check` against a throwaway Radicale, and the pages in headless
+Chrome against a real `anarchy api`. Booking limits, mail budgets and
+never-mail are unit tests with fakes. No CI job runs the installed services
+end to end.
+
+Not built yet. The design describes all of these; do not rely on any of
+them:
+
+- The tenant commands (`tenant add`, `show`, `set`, `delete`, `export`,
+  `reset-password`, `reissue-service`; [#25], [#30]). Until then a
+  page is added by hand: see
+  [`examples/README.md`](examples/README.md#adding-a-page-by-hand).
+- The guard for a changed sender address, and `check` listing old sender
+  addresses ([#35]). **Do not change the sender address (`smtp`
+  `sender`) while future bookings exist**: calendar updates for those
+  bookings break, and nothing stops you.
+- The check that the state quotas fit the state filesystem ([#129]), and
+  the check that Radicale's users file exists ([#26]).
+- The alert sender, the status file, the daily summary and the heartbeat
+  ([#32], [#33]). Core only writes `alert …` lines to its log and
+  pauses pages. Until then watch core's journal for lines with `alert`
+  (`journalctl -u anarchy-core | grep alert`).
+- The firewall watchdog ([#37]) and the "core stalled" check ([#33]):
+  nothing reloads missing firewall rules or tells you that core stopped
+  running.
+- The commands `status`, `summary`, `warm`, `rebuild`, `restore-events`,
+  `gone --apply`, `keys add` / `retire` / `replace-all` (no key rotation),
+  `cancel --tenant`, `cancel --address` ([#28], [#30], [#32],
+  [#34], [#35]). A page paused with `gone_mass` is cleared by hand
+  ([`examples/README.md`](examples/README.md#clearing-gone_mass)).
+- Per-IP limits ([#27]).
+- Isolation levels 2 to 4 ([#36], [#41] to [#43]).
+- The setup script, the install guide, the incident runbook and the
+  acceptance script ([#36], [#38], [#40]); signed releases
+  ([#39]).
+
+## How it works
+
+One binary, `anarchy`, runs as two services that share no memory:
+
+- `anarchy api`: the public part. It answers the booking page's requests,
+  keeps everything in memory and holds no calendar or mail password.
+- `anarchy core`: the private part. A timer starts it again and again; it
+  fetches the requests from the api, reads and writes the calendar in
+  Radicale (CalDAV) and sends the mails (SMTP).
+
+The booking page itself is a static web app in [`web/`](web/README.md),
+served by a reverse proxy (Caddy in the example).
+
+## Build and test
 
 Needs Go 1.27 (the toolchain is pinned in `go.mod`).
 
@@ -19,24 +82,115 @@ Needs Go 1.27 (the toolchain is pinned in `go.mod`).
 make build && bin/anarchy version
 ```
 
-Checks (CI runs all of them): `make lint` (gofmt, vet, staticcheck,
-shellcheck), `make test`, `make test-scripts`, `make fuzz` (every `Fuzz…`
-target for a short time; CI runs it in 4 parallel shards and prints a
-failing input base64-encoded in the log), `make spdx` (licence line of
-every source file), `make licences` (licence allow-list of Go
-dependencies), `make vuln` (govulncheck), `make repro` (two builds must be
-byte-identical), `make secrets` (gitleaks over the git history), `make examples`
-(the deployment examples), `make radicale` (integration tests against a
-throwaway Radicale 3.5.3 with the shipped rights file; needs python3 and
-network; in CI, `CLI_SANDBOX=1` then installs the examples on the runner
-and runs `anarchyctl check` and `tenant pause` / `resume` as root under the
-full sandbox), `make go-version`
-(fails when a newer Go patch release of the pinned toolchain is out; CI
-runs it daily).
+Run every check before each push (this is what CI runs):
+
+```sh
+make ci
+```
+
+`make ci` runs on Linux x86-64 only (`make secrets` downloads a Linux
+x86-64 `gitleaks`). It also needs `shellcheck`, `python3`, `curl`,
+`sha256sum` and network access.
+The browser test is skipped without Chrome; the checks of the examples skip
+`systemd-analyze`, `nft` and `caddy` when they are missing (CI has them all).
+
+The single targets:
+
+| Target | What |
+|---|---|
+| `make lint` | gofmt, `go mod tidy`, vet, staticcheck, shellcheck |
+| `make test` | the Go tests, with the race detector |
+| `make test-web` | the web app in headless Chrome against a real anarchy-api |
+| `make test-scripts` | the tests of the scripts |
+| `make fuzz` | every `Fuzz…` target for a short time (CI: 4 parallel shards; a failing input is printed base64-encoded in the log) |
+| `make spdx` | the licence line of every source file |
+| `make licences` | the licence allow-list of the Go dependencies |
+| `make vuln` | govulncheck |
+| `make repro` | two builds must be byte-identical |
+| `make secrets` | gitleaks over the git history |
+| `make examples` | the deployment examples |
+| `make radicale` | integration tests against a throwaway Radicale 3.5.3 with the shipped rights file. In CI, `CLI_SANDBOX=1` then installs the examples on the runner and runs `anarchyctl check` and `tenant pause` / `resume` as root under the full sandbox |
+
+Not part of `make ci`: `make go-version` (fails when a newer Go patch
+release of the pinned toolchain is out; CI runs it daily), `make web`
+(copies the web app to `bin/web/` for installing) and `make hooks`
+(maintainers, see [`CONTRIBUTING.md`](CONTRIBUTING.md)).
+
+### CI
 
 GitHub turns off scheduled workflows in a public repo after 60 days
 without activity. Then the daily checks stop without a warning: turn the
 schedule back on in the Actions tab ("Enable workflow").
+
+## Run
+
+There is no install guide yet. [`examples/`](examples/README.md) has what
+one host needs: systemd units, the firewall table, the Caddy config, the
+Radicale rights file, and a table that says where each file goes.
+
+- `anarchy api` only starts with the two sockets systemd hands over;
+  `anarchy core` needs systemd's state and credentials directories. So run
+  them from the example units, not by hand.
+- No subcommand except `version` runs as root. Root uses
+  `anarchyctl <subcommand>` (in `examples/scripts/`), which runs it as the
+  `anarchy-core` user.
+- `anarchyctl check` reads the whole configuration and tests each
+  tenant's calendar access. Run it after every change.
+
+## Configuration
+
+All files are TOML. Start from the two examples; their comments give every
+default and range.
+
+| File | Example | What |
+|---|---|---|
+| `/etc/anarchy/anarchy.toml` | [`examples/anarchy.toml`](examples/anarchy.toml) | main config: public URL, Radicale, SMTP, limits, defaults for all tenants |
+| `/etc/anarchy/tenants/<name>.toml` | [`examples/tenant.example.toml`](examples/tenant.example.toml) | one booking page: names, time zone, weekly hours |
+| `/etc/anarchy/credentials/` | [`examples/README.md`](examples/README.md) | keys and passwords, one file each |
+
+- The file name is the page name: 3 to 30 characters of `a-z`, `0-9` and
+  `-`, and not `api` (that path belongs to the proxy).
+- An unknown key or a value out of range is refused. A broken main config
+  stops core; a broken tenant file only switches that page off.
+- `trusted_proxy` and `client_ip_header` are reserved for per-IP limits,
+  which are not built yet: `trusted_proxy = true` or any header is refused.
+- Set `source_url` in the main config whenever you run changed code (AGPL
+  section 13). Today core only catches a build with uncommitted changes
+  or without VCS info: it does not start without `source_url`. A fork
+  with committed changes starts without it and must set `source_url`
+  itself ([#120]). The page's "Source" link does not use `source_url`
+  yet: it always points to the upstream repository ([#120]).
+- Back up the master keys and the never-mail key
+  (`/etc/anarchy/credentials/master/`, `nomail.key`). A lost master key
+  breaks the links in mails already sent and the marks on the booking
+  events of its epoch: core never deletes those old events, and `rebuild`
+  will not be able to use them. A lost never-mail key empties the
+  never-mail list: people who opted out get mail again. Keep the backup
+  as secret as the keys: anyone with a master key can forge cancel and
+  reschedule links. What else to back up (the never-mail list in core's
+  state, Radicale's users file, the tenant files, the calendars): the
+  table in [design 3.21](docs/design.md#321-isolation-levels-operator-install-where-things-live).
+- Video rooms (only with `video_url_template`): each booking gets its own
+  room link. The room name is made from a secret key, so it cannot be
+  guessed. But the link is all one needs to join, and it is in the
+  calendar event and in the mails to guest and host; a forwarded mail
+  passes it on. For sensitive calls turn on a lobby (waiting room) or a
+  password in your video service.
+
+The examples cover isolation level 1 (everything on one host). The design
+says: "if this server holds things worth more than your calendars, use
+level 2 or 3". These levels are not built yet. Until then, do not run
+anarchy on a server that holds things worth more than your calendars.
+
+## Documentation
+
+- [`docs/design.md`](docs/design.md): the full design (long).
+- [`docs/slides.md`](docs/slides.md): a shorter walk through the design.
+- [`docs/sync-api.yaml`](docs/sync-api.yaml): the API between core and api.
+- [`web/README.md`](web/README.md): the web app.
+- [`examples/README.md`](examples/README.md): the deployment examples.
+- [`SECURITY.md`](SECURITY.md): how to report a security problem.
+- [`CONTRIBUTING.md`](CONTRIBUTING.md): rules for issues and code.
 
 ## Legal
 
@@ -47,6 +201,7 @@ legal advice.
 
 Please report security problems privately through GitHub's
 "Report a vulnerability" button on this repository, not in public issues.
+See [`SECURITY.md`](SECURITY.md).
 
 ## Licence
 
@@ -59,3 +214,22 @@ licence (see [`examples/LICENSE`](examples/LICENSE)).
 Contributions: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 Copyright (C) 2026 Muharem Hrnjadovic
+
+[#25]: https://github.com/al-maisan/anarchy/issues/25
+[#26]: https://github.com/al-maisan/anarchy/issues/26
+[#27]: https://github.com/al-maisan/anarchy/issues/27
+[#28]: https://github.com/al-maisan/anarchy/issues/28
+[#30]: https://github.com/al-maisan/anarchy/issues/30
+[#32]: https://github.com/al-maisan/anarchy/issues/32
+[#33]: https://github.com/al-maisan/anarchy/issues/33
+[#34]: https://github.com/al-maisan/anarchy/issues/34
+[#35]: https://github.com/al-maisan/anarchy/issues/35
+[#36]: https://github.com/al-maisan/anarchy/issues/36
+[#37]: https://github.com/al-maisan/anarchy/issues/37
+[#38]: https://github.com/al-maisan/anarchy/issues/38
+[#39]: https://github.com/al-maisan/anarchy/issues/39
+[#40]: https://github.com/al-maisan/anarchy/issues/40
+[#41]: https://github.com/al-maisan/anarchy/issues/41
+[#43]: https://github.com/al-maisan/anarchy/issues/43
+[#120]: https://github.com/al-maisan/anarchy/issues/120
+[#129]: https://github.com/al-maisan/anarchy/issues/129

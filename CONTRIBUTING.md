@@ -36,8 +36,9 @@ checked-out branch cannot change or drop it: run `make hooks` again after
 it changed (the hook says when the sources differ). Commit with `TZ=UTC`;
 tag with `git tag -s`. Create PRs, issues, comments and reviews, and make
 API calls that post text, through `scripts/gh-checked.sh pr create …`
-(also `pr review`, `pr close` and `api`), which runs the same check on the
-text first (no editor, browser or prompts).
+(`pr` and `issue` with `create`, `edit`, `comment` or `close`; `pr review`;
+`api`), which runs the same check on the text first (no editor, browser or
+prompts).
 
 Limits of the gate (known, accepted): `git push --no-verify` skips it;
 words split over two lines, look-alike letters from other scripts, and

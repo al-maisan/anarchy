@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: MIT
 #
-# A tenant file (/etc/anarchy/tenants/<name>.toml, written by
-# `anarchyctl tenant set`). Values not set here come from [defaults] in the
-# main config. A file that does not fit only switches this page off.
+# A tenant file (/etc/anarchy/tenants/<name>.toml; `anarchyctl tenant set`
+# will write it, #25; until then root writes it by hand, owner
+# root:anarchy-core, mode 0640, see "Adding a page by hand" in README.md).
+# Values not set here come from [defaults] in the main config. A file that
+# does not fit only switches this page off.
 
 display_name = "Anna"                        # at most 60 characters
 title = "Book a call with Anna"              # at most 60 characters
