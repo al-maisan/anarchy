@@ -50,7 +50,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-2
           restore-keys: go-${{ runner.os }}-
       - run: make lint
       - run: make spdx
@@ -61,10 +61,11 @@ jobs:
       # patch release is out, raise the toolchain line in go.mod.
       - if: github.event_name == 'schedule'
         run: make go-version
-      # Before a save only: compile the tests as the other jobs do (plain
-      # and with -race), running none, so the saved cache holds them.
+      # Before a save only: build what the other jobs build, so the saved
+      # cache holds it: the tests plain and with -race (running none) and
+      # every fuzz target (one input each).
       - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.gocache.outputs.cache-hit != 'true'
-        run: go test -count=1 -run '^$' ./... && go test -race -count=1 -run '^$' ./...
+        run: go test -count=1 -run '^$' ./... && go test -race -count=1 -run '^$' ./... && make fuzz FUZZTIME=1x
       - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.gocache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -73,15 +74,15 @@ jobs:
             ~/go/pkg/mod
           key: ${{ steps.gocache.outputs.cache-primary-key }}
 
-  # `make test` in two jobs (see the Makefile): the slow tests and all the
-  # others. A failing part does not cancel the other.
+  # `make test` in three jobs (see the Makefile): two groups of slow tests
+  # and all the others. A failing part does not cancel the others.
   unit:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        part: [slow, rest]
+        part: [a, b, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -95,7 +96,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-2
           restore-keys: go-${{ runner.os }}-
       - run: make test PART=${{ matrix.part }}
 
@@ -115,20 +116,19 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-2
           restore-keys: go-${{ runner.os }}-
       - run: make test-scripts
 
-  # The fuzz targets in 16 parallel shards, one target each today (with more
-  # targets a shard takes several, one after the other); every target still
-  # gets the full FUZZTIME. A failing shard does not cancel the others.
+  # The fuzz targets in 8 parallel shards; every target still gets the full
+  # FUZZTIME. A failing shard does not cancel the others.
   fuzz:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,9 +142,9 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-2
           restore-keys: go-${{ runner.os }}-
-      - run: make fuzz SHARD=${{ matrix.shard }} SHARDS=16
+      - run: make fuzz SHARD=${{ matrix.shard }} SHARDS=8
       # A failing target leaves its input as a new file under testdata/fuzz/;
       # print each such regular file (never a symlink) base64-encoded, so it
       # outlives the runner. To reproduce, decode it into the same path and
@@ -230,7 +230,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-2
           restore-keys: go-${{ runner.os }}-
       - run: sudo apt-get install -y --no-install-recommends nftables
       - run: make build
@@ -256,7 +256,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-2
           restore-keys: go-${{ runner.os }}-
       - run: google-chrome --version
       - run: |
