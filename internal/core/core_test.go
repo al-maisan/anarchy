@@ -55,16 +55,22 @@ func TestRequestStore(t *testing.T) {
 		body string
 		want error
 	}{
-		"newer version": {`{"state_version":2,"id":"` + uuid + `","epoch":1,"state":"new","intake_ms":1}`, ErrNewerState},
+		"newer version": {`{"state_version":3,"id":"` + uuid + `","epoch":1,"state":"new","intake_ms":1}`, ErrNewerState},
 		"older version": {`{"state_version":0,"id":"` + uuid + `","epoch":1,"state":"new","intake_ms":1}`, nil},
-		"other id":      {`{"state_version":1,"id":"1f8fad5b-d9cb-469f-a165-70867728950e","epoch":1,"state":"new","intake_ms":1}`, nil},
-		"unknown field": {`{"state_version":1,"id":"` + uuid + `","epoch":1,"state":"new","intake_ms":1,"x":1}`, nil},
+		"version 1":     {`{"state_version":1,"id":"` + uuid + `","epoch":1,"state":"new","intake_ms":1}`, nil},
+		"other id":      {`{"state_version":2,"id":"1f8fad5b-d9cb-469f-a165-70867728950e","epoch":1,"state":"new","intake_ms":1}`, nil},
+		"unknown field": {`{"state_version":2,"id":"` + uuid + `","epoch":1,"state":"new","intake_ms":1,"x":1}`, nil},
 		"malformed":     {`{`, nil},
 	} {
 		os.WriteFile(path, []byte(c.body), 0o600)
 		_, err := s.Load(uuid)
 		if err == nil || (c.want != nil && !errors.Is(err, c.want)) {
 			t.Errorf("%s: %v", name, err)
+		}
+		if strings.HasPrefix(name, "older") || name == "version 1" {
+			if !strings.Contains(err.Error(), "run `anarchy migrate`") {
+				t.Errorf("%s: %v, want the migrate hint", name, err)
+			}
 		}
 	}
 	os.WriteFile(filepath.Join(dir, "tenants", anna, "requests", "notes.txt"), []byte("x"), 0o600)

@@ -33,5 +33,11 @@ check | resume | migrate | cancel | tenant | nomail) ;;
 	exit 2
 	;;
 esac
+# migrate alone may write its copies (guest data) to the copy place
+# (design 3.5); every other subcommand gets the shared sandbox as it is.
+case "$1" in
+migrate) set -- -p ReadWritePaths=/var/lib/anarchy-migrate -- /usr/local/bin/anarchy "$@" ;;
+*) set -- -- /usr/local/bin/anarchy "$@" ;;
+esac
 exec systemd-run --unit=anarchy-cli --service-type=exec --quiet --wait --pipe --collect \
-	--description="anarchy CLI" -p RuntimeMaxSec=30min -- /usr/local/bin/anarchy "$@"
+	--description="anarchy CLI" -p RuntimeMaxSec=30min "$@"

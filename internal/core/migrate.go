@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,9 +20,29 @@ import (
 type Step func(old []byte) ([]byte, error)
 
 // Steps are the upgrades this build knows, by the version they start
-// from. Version 1 is the first format, so there is none yet; a build that
-// raises StateVersion adds its step here.
-var Steps = map[int]Step{}
+// from; a build that raises StateVersion adds its step here.
+var Steps = map[int]Step{1: step1}
+
+// step1: version 2 adds the rescheduling state and its fields (design
+// 3.19) to the request data. Every version-1 file is valid version-2 data
+// (the v0.2.0 build already wrote those fields under version 1), so the
+// step only raises the version: an older build then refuses the file as
+// newer instead of as malformed.
+var errNotV1 = errors.New("not a version-1 request state")
+
+func step1(old []byte) ([]byte, error) {
+	d := json.NewDecoder(bytes.NewReader(old))
+	d.DisallowUnknownFields()
+	var r Request
+	if d.Decode(&r) != nil || r.StateVersion != 1 {
+		return nil, errNotV1
+	}
+	if _, err := d.Token(); err != io.EOF { // nothing after the object
+		return nil, errNotV1
+	}
+	r.StateVersion = 2
+	return json.Marshal(&r)
+}
 
 // MigrateReport counts what Migrate did.
 type MigrateReport struct {

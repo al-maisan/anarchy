@@ -499,6 +499,36 @@ func TestBrokenStateIsolated(t *testing.T) {
 	}
 }
 
+// A request file of an older state version (a forgotten migrate) or a
+// newer one stops that tenant's turns with one "alert state_version" per
+// run, without the tenant's name (design 3.5); a merely broken file does
+// not raise it; the other tenant goes on.
+func TestStateVersionAlert(t *testing.T) {
+	for body, want := range map[string]int{
+		`{"state_version":1,"id":"0f8fad5b-d9cb-469f-a165-70867728950e","epoch":1,"state":"new","intake_ms":1}`: 1,
+		`{"state_version":3,"id":"0f8fad5b-d9cb-469f-a165-70867728950e","epoch":1,"state":"new","intake_ms":1}`: 1,
+		`{`: 0,
+	} {
+		g := newRig(t)
+		other := g.addTenant("zed-999999")
+		g.run(t)
+		var log bytes.Buffer
+		g.app.Log = &log
+		if err := os.WriteFile(filepath.Join(g.app.StateDir, "tenants", other.Name, "requests", "0f8fad5b-d9cb-469f-a165-70867728950e.json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2; i++ {
+			g.now = g.now.Add(g.app.Refresh)
+			if _, err := g.app.Run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := strings.Count(log.String(), ": alert state_version\n"); n != 2*want || strings.Contains(log.String(), other.Name) || strings.Count(log.String(), "turn failed") != 2 {
+			t.Errorf("%s: %d alerts, want %d per run:\n%s", body, n, want, log.String())
+		}
+	}
+}
+
 // A tenant without entries gets no turn before its refresh is due: its
 // state is not even read.
 func TestTurnOnlyWhenDue(t *testing.T) {

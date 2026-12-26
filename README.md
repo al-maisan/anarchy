@@ -52,8 +52,9 @@ Works today, on one host:
 - The host can move or cancel a booking with the links in the notice mail.
 - Booking limits, mail budgets and the clean-up of old data.
 - The CLI: `check`, `cancel --request`, `tenant pause` / `resume`,
-  `nomail --remove`, `resume --accept-clock`, `migrate` (there is only one
-  state version so far, so it has nothing to upgrade yet).
+  `nomail --remove`, `resume --accept-clock`, `migrate`. An upgrade from
+  v0.1.0 or v0.2.0 needs one `migrate` (request state version 1 to 2);
+  the steps are in [examples/README.md](examples/README.md#upgrade).
 
 How this is tested: CI runs confirm, cancel, move, the clean-up of old
 events and `check` against a throwaway Radicale, and the pages in headless

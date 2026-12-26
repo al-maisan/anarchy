@@ -157,6 +157,9 @@ func (a *App) Run(ctx context.Context) (core.Report, error) {
 				// The error may hold the tenant's name (a CalDAV URL): logs carry
 				// labels and counts only (design 3.8, 3.14).
 				fmt.Fprintf(a.Log, "anarchy core: %s: turn failed\n", a.NoMail.Label(name))
+				if errors.Is(err, core.ErrOlderState) || errors.Is(err, core.ErrNewerState) { // e.g. a forgotten migrate (design 3.5)
+					fmt.Fprintf(a.Log, "anarchy core: %s: alert state_version\n", a.NoMail.Label(name))
+				}
 			}
 			return err
 		},

@@ -8,7 +8,9 @@
 # scripts/radicale-test.sh, which calls this with ANARCHY_RADICALE_URL and
 # ANARCHY_RADICALE_PASSWORD set. Checks: check passes and leaves nothing in
 # the bookings collection; tenant pause and resume set and clear the
-# manual pause; nothing in the state is root's; the binary run
+# manual pause; migrate upgrades request files as v0.1.0 and v0.2.0 wrote
+# them, its copies only in the copy place (design 3.5, #133); nothing in
+# the state is root's; the binary run
 # directly as root refuses and writes nothing; check fails closed without
 # the nft table (so the drop-in is in force); anarchyctl refuses a
 # non-root caller.
@@ -112,6 +114,57 @@ sudo grep -qF '"manual":true' "$cj" || fail "tenant pause: core.json holds no ma
 log=$(sudo /usr/local/sbin/anarchyctl tenant resume "$tenant" 2>&1) || fail "tenant resume: $log"
 printf '%s\n' "$log" | grep -qF "tenant $tenant: manual pause cleared" || fail "tenant resume: $log"
 if sudo grep -qF '"manual"' "$cj"; then fail "tenant resume: core.json still holds the pause"; fi
+
+# migrate, as root through anarchyctl, on request files the v0.1.0 and
+# v0.2.0 builds wrote (state version 1): a copy directory outside the copy
+# place is refused with its rule and nothing changes; in it, every file is
+# upgraded and its copy holds the old bytes; a second run finds them current.
+req=/var/lib/anarchy/tenants/$tenant/requests
+sudo install -d -m 0700 -o anarchy-core -g anarchy-core "$req"
+fix=internal/booking/testdata/state-v1
+nfix=$(find "$fix" -name '*.json' | wc -l)
+[ "$nfix" -eq 5 ] || fail "want 5 state-v1 fixtures, have $nfix"
+for f in "$fix"/*.json; do
+	id=$(sed -n 's/^{"state_version":1,"id":"\([0-9a-f-]\{36\}\)".*/\1/p' "$f")
+	[ -n "$id" ] || fail "fixture $f: no version-1 request ID"
+	sudo install -m 0600 -o anarchy-core -g anarchy-core "$f" "$req/$id.json"
+done
+# at <version>: how many request files are at that version (the directory
+# is anarchy-core's 0700, so root lists it, not this shell).
+at() { sudo find "$req" -maxdepth 1 -name '*.json' -exec grep -l "^{\"state_version\":$1," {} + | wc -l; }
+for to in /var/lib/anarchy-export/status/m /tmp/m "$req/m" /var/lib/anarchy-migrate/a/b /var/lib/anarchy-migrate; do
+	code=0
+	err=$(sudo /usr/local/sbin/anarchyctl migrate --copy-to "$to" 2>&1) || code=$?
+	expect 1 'must be a new directory directly in /var/lib/anarchy-migrate' "migrate --copy-to $to"
+done
+! sudo test -e /var/lib/anarchy-export/status/m || fail "migrate wrote into the status export"
+[ "$(at 1)" -eq 5 ] || fail "a refused migrate changed a request file"
+# The copy place holds guest data: refused unless anarchy-core's and 0700.
+for bad in owner mode; do
+	case $bad in
+	owner) sudo chown root:root /var/lib/anarchy-migrate ;;
+	mode) sudo chmod 0750 /var/lib/anarchy-migrate ;;
+	esac
+	code=0
+	err=$(sudo /usr/local/sbin/anarchyctl migrate --copy-to /var/lib/anarchy-migrate/m0 2>&1) || code=$?
+	expect 1 'the copy place /var/lib/anarchy-migrate must be a directory of this user with mode 0700, not a symlink' "migrate with a copy place of the wrong $bad"
+	sudo chown anarchy-core:anarchy-core /var/lib/anarchy-migrate
+	sudo chmod 0700 /var/lib/anarchy-migrate
+done
+[ "$(at 1)" -eq 5 ] || fail "a refused migrate changed a request file"
+log=$(sudo /usr/local/sbin/anarchyctl migrate --copy-to /var/lib/anarchy-migrate/m1 2>&1) || fail "migrate: $log"
+printf '%s\n' "$log" | grep -qF "5 of 5 request files upgraded to state version 2" || fail "migrate: $log"
+[ "$(at 2)" -eq 5 ] || fail "migrate: not every request file is at version 2"
+for f in "$fix"/*.json; do
+	id=$(sed -n 's/^{"state_version":1,"id":"\([0-9a-f-]\{36\}\)".*/\1/p' "$f")
+	sudo cmp -s "$f" "/var/lib/anarchy-migrate/m1/$tenant/$id.json" || fail "migrate: the copy of $id is not the old file"
+done
+[ -z "$(sudo find /var/lib/anarchy-migrate ! -user anarchy-core)" ] || fail "a copy is not anarchy-core's"
+[ "$(sudo stat -c %a /var/lib/anarchy-migrate)" = 700 ] || fail "the copy place is not 0700"
+log=$(sudo /usr/local/sbin/anarchyctl migrate --copy-to /var/lib/anarchy-migrate/m2 2>&1) || fail "migrate again: $log"
+printf '%s\n' "$log" | grep -qF "5 request files checked, all current (state version 2)" || fail "migrate again: $log"
+! sudo test -e /var/lib/anarchy-migrate/m2 || fail "migrate again made a copy directory"
+echo "cli-sandbox-test: migrate upgraded the v0.1.0 and v0.2.0 files under the sandbox"
 [ -z "$(sudo find /var/lib/anarchy ! -user anarchy-core)" ] || fail "a file in the state is not anarchy-core's"
 sudo find /var/lib/anarchy -user anarchy-core -name lock | grep -q . || fail "check took no lock in the state"
 

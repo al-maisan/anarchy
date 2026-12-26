@@ -247,7 +247,7 @@ func TestRetainUnreadable(t *testing.T) {
 	}
 	other := g.stored(t, Expired, slotA, t0)
 	p := filepath.Join(g.dir, "tenants", "anna-k7q2x9", "requests", "00000000-0000-4000-8000-999999999999.json")
-	b, _ := json.Marshal(map[string]any{"state_version": 1, "id": "00000000-0000-4000-8000-999999999999", "state": "booked", "data": "x"})
+	b, _ := json.Marshal(map[string]any{"state_version": core.StateVersion, "id": "00000000-0000-4000-8000-999999999999", "state": "booked", "data": "x"})
 	os.WriteFile(p, b, 0o600)
 	if _, err := Retain(context.Background(), &g.m.T, g.m.Store, g.cal, endA.Add(400*day), ret); err == nil || !g.has(other.ID) {
 		t.Fatalf("broken file: %v", err)

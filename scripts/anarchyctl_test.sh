@@ -97,6 +97,20 @@ $sub
 		echo "anarchyctl_test: FAIL $sub: exit $code" >&2
 		fails=$((fails + 1))
 	fi
+	# Only migrate may write, and only to the copy place (design 3.5).
+	rw=$(grep -c '^ReadWritePaths=' "$log" || true)
+	if [ "$sub" = migrate ]; then
+		ok=$([ "$rw" = 1 ] && [ "$(tail -n 6 "$log" | head -n 3)" = "-p
+ReadWritePaths=/var/lib/anarchy-migrate
+--" ] && echo y || true)
+	else
+		ok=$([ "$rw" = 0 ] && echo y || true)
+	fi
+	if [ "$ok" != y ]; then
+		echo "anarchyctl_test: FAIL $sub: write paths:" >&2
+		cat "$log" >&2
+		fails=$((fails + 1))
+	fi
 done
 
 [ "$fails" -eq 0 ] || exit 1

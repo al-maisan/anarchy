@@ -18,7 +18,8 @@ import (
 
 // StateVersion is the version of the request state format. Core refuses a
 // newer one; `anarchy migrate` upgrades an older one (design 3.5).
-const StateVersion = 1
+// Version 2 adds the rescheduling state and its fields (design 3.19).
+const StateVersion = 2
 
 // maxRequestFile caps one request state file.
 const maxRequestFile = 64 << 10
@@ -74,8 +75,12 @@ func (s *Store) Save(r *Request) error {
 	return writeAtomic(s.dir, r.ID+".json", b)
 }
 
-// ErrNewerState: the file was written by a newer build.
-var ErrNewerState = errors.New("request state from a newer version")
+// ErrNewerState: the file was written by a newer build. ErrOlderState: by
+// an older one, and not migrated yet.
+var (
+	ErrNewerState = errors.New("request state from a newer version")
+	ErrOlderState = errors.New("request state from an older version, run `anarchy migrate`")
+)
 
 // Load reads one request. A newer state version is refused, an older one
 // too (it must be migrated first).
@@ -97,7 +102,7 @@ func (s *Store) Load(id string) (*Request, error) {
 	case r.StateVersion > StateVersion:
 		return nil, ErrNewerState
 	case r.StateVersion < StateVersion:
-		return nil, fmt.Errorf("load %s: state version %d, run `anarchy migrate`", id, r.StateVersion)
+		return nil, fmt.Errorf("load %s: %w", id, ErrOlderState)
 	case r.ID != id:
 		return nil, fmt.Errorf("load %s: file holds another ID", id)
 	}

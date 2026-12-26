@@ -85,19 +85,23 @@ func runResume(args []string, stdout, stderr io.Writer) int {
 
 // runMigrate is `anarchy migrate --copy-to <dir>` (design 3.5): it upgrades
 // older request state files, after copying them to <dir>, a new directory
-// outside the state directory and outside the private temp directories
-// (symlinks resolved). The copies hold guest data: delete them once the
-// new build works.
+// directly in migrateDir (symlinks resolved), and never in the state
+// directory or a private temp directory. The copies hold guest data:
+// delete them once the new build works.
 func runMigrate(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 2 || args[0] != "--copy-to" || !filepath.IsAbs(args[1]) {
-		fmt.Fprintln(stderr, "usage: anarchy migrate --copy-to <new absolute directory>")
+		fmt.Fprintln(stderr, "usage: anarchy migrate --copy-to "+migrateDir+"/<new directory>")
 		return exitUsage
 	}
 	arg := filepath.Clean(args[1])
 	return withLock("migrate", stderr, func(state string) error {
-		parent, err := filepath.EvalSymlinks(filepath.Dir(arg))
+		root, err := copyPlace()
 		if err != nil {
 			return err
+		}
+		parent, err := filepath.EvalSymlinks(filepath.Dir(arg))
+		if err != nil || parent != root {
+			return fmt.Errorf("the copy directory must be a new directory directly in %s", migrateDir)
 		}
 		stateReal, err := filepath.EvalSymlinks(state)
 		if err != nil {
@@ -124,6 +128,27 @@ func runMigrate(args []string, stdout, stderr io.Writer) int {
 			rep.Migrated, rep.Checked, core.StateVersion, to)
 		return nil
 	})
+}
+
+// migrateDir is the one place for migrate's copies (design 3.5): root
+// makes it (examples/tmpfiles.d), outside the state's filesystem, and
+// anarchyctl makes it writable for migrate only.
+var migrateDir = "/var/lib/anarchy-migrate"
+
+// copyPlace checks the copy place (it holds guest data): a real directory,
+// not a symlink, of this user, mode 0700, as examples/tmpfiles.d makes it.
+// It returns its path with symlinks in its parents resolved.
+func copyPlace() (string, error) {
+	bad := fmt.Errorf("the copy place %s must be a directory of this user with mode 0700, not a symlink", migrateDir)
+	fi, err := os.Lstat(migrateDir)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", bad, err)
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !fi.IsDir() || !ok || int(st.Uid) != os.Geteuid() || fi.Mode().Perm() != 0o700 {
+		return "", bad
+	}
+	return filepath.EvalSymlinks(migrateDir)
 }
 
 // privateDirs are private to the core sandbox (PrivateTmp=, PrivateDevices=

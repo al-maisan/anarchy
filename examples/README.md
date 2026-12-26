@@ -10,7 +10,7 @@ freely. Source files here carry `SPDX-License-Identifier: MIT`.
 | File | Install as | What |
 |---|---|---|
 | `sysusers.d/anarchy.conf` | `/etc/sysusers.d/` | users `anarchy-api` (950) and `anarchy-core` (951), fixed UIDs for the nft rules |
-| `tmpfiles.d/anarchy.conf` | `/etc/tmpfiles.d/` | `/run/anarchy`, `/etc/anarchy/…` (credentials root-only), the export directory |
+| `tmpfiles.d/anarchy.conf` | `/etc/tmpfiles.d/` | `/run/anarchy`, `/etc/anarchy/…` (credentials root-only), the export directory, migrate's copy place `/var/lib/anarchy-migrate` |
 | `nft/anarchy.nft` | load at boot (e.g. from `/etc/nftables.conf`) | own table `inet anarchy`: sync port only for core's UID, core's outbound traffic |
 | `scripts/anarchy-check-rules` | `/usr/local/lib/anarchy/` | `ExecStartPre=` check: table loaded, sync-port rule, unprivileged port start above the port |
 | `systemd/anarchy-api.socket`, `anarchy-sync.socket`, `anarchy-api.service` | `/etc/systemd/system/` | anarchy-api with its two handed-over sockets, no network of its own |
@@ -40,6 +40,31 @@ connect to the sync port; core's network paths work without `AF_UNIX`; and
 the Caddyfile is valid, passes no backend header on `/api/*` (except
 `Retry-After` and `Allow` on their statuses), buffers requests and answers,
 and serves the web app only on its routes.
+
+
+## Upgrade
+
+A release whose request state version is newer than the installed one
+(design 3.5; v0.1.0 and v0.2.0 wrote version 1, later builds version 2)
+needs one `migrate`. Until it ran, core refuses the old request files.
+In this order, as root:
+
+1. `systemctl stop anarchy-core.timer`, then wait until `anarchy-core.service`
+   is no longer active (no run may start on the old files).
+2. Install the new binary and the example files of the release (at least
+   `tmpfiles.d/anarchy.conf` with `systemd-tmpfiles --create`, and
+   `scripts/anarchyctl`).
+3. `anarchyctl migrate --copy-to /var/lib/anarchy-migrate/<new name>`: it
+   copies every file it changes there first. The copies hold guest data.
+4. `systemctl restart anarchy-api.service`, then `systemctl start anarchy-core.timer`.
+5. Once the new build works, delete the copy directory. If you forget,
+   `systemd-tmpfiles-clean` deletes copies about 90 days after their last use.
+
+Rollback works only before step 4: stop again, copy the files from the copy
+directory back into `/var/lib/anarchy/tenants/<tenant>/requests/`
+(`cp -p`, so they stay anarchy-core's), and put the old binary back. Once
+the new build has run, it may have written new files in the new version,
+which an older build refuses (it fails closed).
 
 ## Radicale
 
