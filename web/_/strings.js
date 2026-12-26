@@ -27,7 +27,7 @@ const STRINGS = Object.freeze({
 	badLink: "This link is not complete. Please open it again from your mail.",
 	linkSlot: "Booking: {time}",
 	linkDone: "Thank you. You get a mail in a few minutes.",
-	rescheduleDone: "Thank you. You get a mail in a few minutes. If none comes, the time may be taken: please pick another one.",
+	rescheduleDone: "Thank you. You get a mail in a few minutes. If none comes, the time may be taken: please pick another one. To send the same time again, please wait 10 minutes.",
 	confirmTitle: "Confirm your booking",
 	confirmButton: "Confirm",
 	cancelTitle: "Cancel your booking",

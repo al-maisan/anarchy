@@ -154,7 +154,7 @@ const (
 )
 
 var moveTexts = map[MoveReason][2]string{
-	MoveFailed:      {"Not moved: ", "The booking could not be moved, so the original time stands:"},
+	MoveFailed:      {"Not moved: ", "The booking could not be moved, so the original time stands. To try the same new time again, please wait 10 minutes. Booked time:"},
 	MoveReply:       {"Not moved: ", "The booking could not be moved: its calendar entry is not at the booked time. Please reply to this mail. Booked time:"},
 	MoveUnconfirmed: {"Move not confirmed yet: ", "The move could not be confirmed yet: the calendar cannot be reached. The booking is at the time below or at the new time; a mail follows once it is clear. If none comes, please reply to this mail. Booked time:"},
 	MoveLate:        {"Too late to move: ", "It is too late to move this booking, so it stands:"},

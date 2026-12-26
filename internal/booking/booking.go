@@ -71,18 +71,19 @@ type Data struct {
 	Sequence        uint64              `json:"sequence"`
 	Generation      uint64              `json:"generation"`
 	RescheduleCount uint64              `json:"reschedule_count"`
-	Mails           map[string]string   `json:"mails,omitempty"`          // kind → "due", "sent" or "ended" (never sent)
-	Attempts        map[string]*Attempt `json:"attempts,omitempty"`       // kind → its attempt record (send.go)
-	DNSTries        int                 `json:"dns_tries,omitempty"`      // domain checks that timed out
-	EventDone       bool                `json:"event_done,omitempty"`     // retention: the booking event was deleted, was gone, or is not core's (retain.go)
-	CancelMS        int64               `json:"cancel_ms,omitempty"`      // when cancelling began (its deadline, cancel.go)
-	CancelHost      bool                `json:"cancel_host,omitempty"`    // the tenant cancelled (host-cancel link)
-	Move            *Move               `json:"move,omitempty"`           // the move in rescheduling (reschedule.go)
-	LastMove        *Move               `json:"last_move,omitempty"`      // the last successful move
-	CancelPending   bool                `json:"cancel_pending,omitempty"` // a cancel came during the move: run once it is decided
-	MoveTries       []int64             `json:"move_tries,omitempty"`     // reschedule entries of the last day (ms)
-	Notified        map[string]int64    `json:"notified,omitempty"`       // move failure mail → when it was last made due (ms)
-	Counted         []Count             `json:"counted,omitempty"`        // counted sends (limits.go)
+	Mails           map[string]string   `json:"mails,omitempty"`           // kind → "due", "sent" or "ended" (never sent)
+	Attempts        map[string]*Attempt `json:"attempts,omitempty"`        // kind → its attempt record (send.go)
+	DNSTries        int                 `json:"dns_tries,omitempty"`       // domain checks that timed out
+	EventDone       bool                `json:"event_done,omitempty"`      // retention: the booking event was deleted, was gone, or is not core's (retain.go)
+	CancelMS        int64               `json:"cancel_ms,omitempty"`       // when cancelling began (its deadline, cancel.go)
+	CancelHost      bool                `json:"cancel_host,omitempty"`     // the tenant cancelled (host-cancel link)
+	Move            *Move               `json:"move,omitempty"`            // the move in rescheduling (reschedule.go)
+	LastMove        *Move               `json:"last_move,omitempty"`       // the last successful move
+	CancelPending   bool                `json:"cancel_pending,omitempty"`  // a cancel came during the move: run once it is decided
+	MoveTries       []int64             `json:"move_tries,omitempty"`      // guest reschedule entries of the last day (ms)
+	HostMoveTries   []int64             `json:"host_move_tries,omitempty"` // host reschedule entries of the last day (ms)
+	Notified        map[string]int64    `json:"notified,omitempty"`        // move failure mail → when it was last made due (ms)
+	Counted         []Count             `json:"counted,omitempty"`         // counted sends (limits.go)
 }
 
 // Calendar is what the machine needs of the CalDAV client.

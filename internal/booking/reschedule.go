@@ -34,7 +34,7 @@ const (
 
 	movePuts     = 3             // PUTs per move
 	moveDeadline = 2 * time.Hour // after the start of a move; never past the old or the new start
-	moveTries    = 5             // reschedule entries per request per day
+	moveTries    = 5             // reschedule entries per request per day, guest and host each
 	oldLinks     = 3             // older generations whose links get the "use your latest mail" mail
 	mailDay      = 24 * time.Hour
 )
@@ -93,7 +93,7 @@ func (m *Machine) reschedule(ctx context.Context, rs []*req, p core.Pending, rep
 	case back == 1 && r.d.LastMove != nil && r.d.LastMove.To == p.Entry.Slot:
 		rep.drop("repeat") // a repeat of the last move
 		return nil
-	case !try(&r.d, now):
+	case !try(tries(&r.d, host), now):
 		rep.drop("tries")
 		return nil
 	}
@@ -161,19 +161,28 @@ func (m *Machine) reschedule(ctx context.Context, rs []*req, p core.Pending, rep
 	return m.movePut(ctx, r, rep)
 }
 
-// try counts a reschedule entry: at most moveTries per request per day.
-func try(d *Data, now time.Time) bool {
-	keep := d.MoveTries[:0]
-	for _, ms := range d.MoveTries {
+// tries is the entry list of the guest or the host: each has its own
+// moveTries, so neither can use up the other's (design 3.19 step 1).
+func tries(d *Data, host bool) *[]int64 {
+	if host {
+		return &d.HostMoveTries
+	}
+	return &d.MoveTries
+}
+
+// try counts a reschedule entry: at most moveTries per list per day.
+func try(list *[]int64, now time.Time) bool {
+	keep := (*list)[:0]
+	for _, ms := range *list {
 		if now.Sub(time.UnixMilli(ms)) < mailDay {
 			keep = append(keep, ms)
 		}
 	}
-	d.MoveTries = keep
+	*list = keep
 	if len(keep) >= moveTries {
 		return false
 	}
-	d.MoveTries = append(d.MoveTries, now.UnixMilli())
+	*list = append(*list, now.UnixMilli())
 	return true
 }
 

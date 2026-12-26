@@ -287,13 +287,34 @@ func TestMoveChecks(t *testing.T) {
 			t.Errorf("slot %s: %+v", s, rep)
 		}
 	}
-	g, c = moveRig(t)
+	// Guest and host each have their own tries: one side using up its own
+	// does not block the other.
+	for _, p := range [][2]keys.Purpose{{keys.Reschedule, keys.HostReschedule}, {keys.HostReschedule, keys.Reschedule}} {
+		g, c = moveRig(t)
+		r = g.booked(t, "guest@example.net", slotC)
+		for i := 0; i < moveTries; i++ {
+			g.turn(t, g.moveEntry(t, r, p[0], 0, "junk"))
+		}
+		if rep = g.turn(t, g.moveEntry(t, r, p[0], 0, slotB)); rep.Dropped["tries"] != 1 || rep.Moved != 0 || len(c.ifMatch) != 0 {
+			t.Errorf("%s: sixth try in a day: %+v", p[0], rep)
+		}
+		if rep = g.turn(t, g.moveEntry(t, r, p[1], 0, slotB)); rep.Moved != 1 {
+			t.Errorf("%s blocked by %s's tries: %+v", p[1], p[0], rep)
+		}
+		// The stored lists: each entry in its own side's list.
+		got := g.byEmail(t, r.d.Email).d
+		guest, host := len(got.MoveTries), len(got.HostMoveTries)
+		if p[0] == keys.HostReschedule {
+			guest, host = host, guest
+		}
+		if guest != moveTries || host != 1 {
+			t.Errorf("%s: move_tries %d, host_move_tries %d", p[0], len(got.MoveTries), len(got.HostMoveTries))
+		}
+	}
+	g, _ = moveRig(t)
 	r = g.booked(t, "guest@example.net", slotC)
 	for i := 0; i < moveTries; i++ {
 		g.turn(t, g.moveEntry(t, r, keys.Reschedule, 0, "junk"))
-	}
-	if rep = g.turn(t, g.moveEntry(t, r, keys.Reschedule, 0, slotB)); rep.Dropped["tries"] != 1 || rep.Moved != 0 || len(c.ifMatch) != 0 {
-		t.Errorf("sixth try in a day: %+v", rep)
 	}
 	g.now = g.now.Add(mailDay)
 	if rep = g.turn(t, g.moveEntry(t, r, keys.Reschedule, 0, slotB)); rep.Moved != 1 {
