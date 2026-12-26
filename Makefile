@@ -25,9 +25,17 @@ radicale:
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/anarchy ./cmd/anarchy
 
-# -count=1: test results are never taken from the build cache.
+# -count=1: test results are never taken from the build cache. CI runs the
+# tests in two jobs, PART=slow and PART=rest: one pattern, -run in the one
+# and -skip in the other, so every test runs in exactly one of them.
+SLOW := ^TestReschedulePaused$$
+PART ?=
 test:
-	go test -race -count=1 ./...
+	@case '$(PART)' in \
+		'') part= ;; slow) part=-run ;; rest) part=-skip ;; \
+		*) echo "test: PART is slow, rest or empty" >&2; exit 1 ;; \
+	esac; \
+	set -x; go test -race -count=1 $${part:+$$part '$(SLOW)'} ./...
 
 # The web app in headless Chrome against a real anarchy-api (design 3.2);
 # skipped when no Chrome is found (CI sets CHROME).

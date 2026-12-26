@@ -102,7 +102,7 @@ The single targets:
 | `make test` | the Go tests, with the race detector |
 | `make test-web` | the web app in headless Chrome against a real anarchy-api |
 | `make test-scripts` | the tests of the scripts |
-| `make fuzz` | every `Fuzz…` target for a short time (CI: 4 parallel shards; a failing input is printed base64-encoded in the log) |
+| `make fuzz` | every `Fuzz…` target for a short time (CI: 16 parallel shards; a failing input is printed base64-encoded in the log) |
 | `make spdx` | the licence line of every source file |
 | `make licences` | the licence allow-list of the Go dependencies |
 | `make vuln` | govulncheck |
