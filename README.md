@@ -155,15 +155,15 @@ release of the pinned toolchain is out; `deps.yml` runs it every 6 hours), `make
 ### CI
 
 GitHub turns off scheduled workflows in a public repo after 60 days
-without activity. Then the daily checks stop without a warning: turn the
-schedule back on in the Actions tab ("Enable workflow").
+without activity. Then the checks stop; GitHub itself gives no warning,
+the daily digest below does. Turn the schedule back on in the Actions tab
+("Enable workflow").
 
 `deps.yml` runs govulncheck every 6 hours and on pull requests, and
-`make go-version` every 6 hours. It sends a Telegram message when a
-scheduled check fails or Dependabot opens a pull request, plus an "OK"
-every Monday: no Monday message means the schedule is off. It needs the
-repository secrets `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, as Actions
-and as Dependabot secrets.
+`make go-version` every 6 hours. It sends no messages and needs no
+secrets: the maintainer's daily digest, outside this repo, reads the public
+runs and reports failed runs on `main`, new Dependabot pull requests, and a
+day without a scheduled run (the schedule is off).
 
 ## Run
 
