@@ -99,7 +99,7 @@ The single targets:
 | Target | What |
 |---|---|
 | `make lint` | gofmt, `go mod tidy`, vet, staticcheck, shellcheck |
-| `make test` | the Go tests, with the race detector |
+| `make test` | the Go tests, with the race detector (CI: 3 parallel jobs, see `PART` in the Makefile) |
 | `make test-web` | the web app in headless Chrome against a real anarchy-api |
 | `make test-scripts` | the tests of the scripts |
 | `make fuzz` | every `Fuzz…` target for a short time (CI: 8 parallel shards; a failing input is printed base64-encoded in the log) |
