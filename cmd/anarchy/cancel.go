@@ -45,7 +45,7 @@ func runCancel(args []string, stdout, stderr io.Writer) int {
 			return err
 		}
 		if t.Err != nil {
-			return fmt.Errorf("tenant %s: its settings do not load, fix them first: %v", t.Name, t.Err)
+			return fmt.Errorf("tenant %s: its settings do not load, fix them first: %w", t.Name, t.Err)
 		}
 		m := booking.Machine{T: t.Book, Store: store, Now: func() time.Time { return now }}
 		if err := m.CancelRequest(id); err != nil {

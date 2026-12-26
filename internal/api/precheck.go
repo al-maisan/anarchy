@@ -114,7 +114,7 @@ func (c *preConn) refuse(code int, kind string) {
 		h.WriteString(kv[0] + ": " + kv[1] + "\r\n")
 	}
 	h.WriteString("Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body)
-	c.Conn.Write([]byte(h.String()))
+	_, _ = c.Conn.Write([]byte(h.String())) // the client is gone: nobody left to tell
 	c.err = io.EOF
 }
 

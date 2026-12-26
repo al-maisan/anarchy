@@ -3,6 +3,7 @@
 package gate
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -84,7 +85,7 @@ func GhText(args []string, stdin io.Reader, tmpDir string) (string, []string, er
 		}
 		if path == "-" {
 			if usedStdin {
-				return fmt.Errorf("stdin named twice")
+				return errors.New("stdin named twice")
 			}
 			usedStdin = true
 			b, err := io.ReadAll(stdin)
@@ -188,19 +189,19 @@ func GhText(args []string, stdin io.Reader, tmpDir string) (string, []string, er
 	switch key {
 	case "pr create", "issue create":
 		if !hasTitle || !hasBody {
-			return "", nil, fmt.Errorf("create needs a title and a body as flags (no prompts)")
+			return "", nil, errors.New("create needs a title and a body as flags (no prompts)")
 		}
 	case "pr comment", "issue comment":
 		if !hasBody {
-			return "", nil, fmt.Errorf("comment needs a body as a flag (no editor)")
+			return "", nil, errors.New("comment needs a body as a flag (no editor)")
 		}
 	case "pr edit", "issue edit":
 		if !hasFlag {
-			return "", nil, fmt.Errorf("edit needs at least one flag (no prompts)")
+			return "", nil, errors.New("edit needs at least one flag (no prompts)")
 		}
 	case "pr review":
 		if !approve && !hasBody {
-			return "", nil, fmt.Errorf("review needs --approve or a body as a flag (no prompts)")
+			return "", nil, errors.New("review needs --approve or a body as a flag (no prompts)")
 		}
 	}
 	return text.String(), args, nil

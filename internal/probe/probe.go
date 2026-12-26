@@ -66,6 +66,15 @@ func remove(ctx context.Context, c Calendar, coll string) error {
 	return nil
 }
 
+// unexpected is the error of a step that had to be refused with the status
+// want but got something else: success (got is nil) or another error.
+func unexpected(step, want string, got error) error {
+	if got == nil {
+		return fmt.Errorf("%s: want %s, got success", step, want)
+	}
+	return fmt.Errorf("%s: want %s, got: %w", step, want, got)
+}
+
 // Run probes the four features in coll and leaves nothing behind: a probe
 // left by an earlier run is removed first, and the probe is removed again
 // at the end, also after a failed step.
@@ -78,7 +87,7 @@ func Run(ctx context.Context, c Calendar, coll string) (err error) {
 		// last step checks that). Should this fail too, the next check
 		// removes the leftover first.
 		if err != nil {
-			_ = remove(context.WithoutCancel(ctx), c, coll)
+			_ = remove(context.WithoutCancel(ctx), c, coll) // err, the step's error, is the one to report
 		}
 	}()
 
@@ -87,7 +96,7 @@ func Run(ctx context.Context, c Calendar, coll string) (err error) {
 		return fmt.Errorf("PUT If-None-Match: *: %w", err)
 	}
 	if _, err := c.Put(ctx, coll, Name, object(0), ""); !errors.Is(err, caldav.ErrPrecondition) {
-		return fmt.Errorf("PUT If-None-Match: * over an existing object: want 412, got %v", err)
+		return unexpected("PUT If-None-Match: * over an existing object", "412", err)
 	}
 
 	// calendar-query with time-range and server-side expand: exactly the two
@@ -130,16 +139,16 @@ func Run(ctx context.Context, c Calendar, coll string) (err error) {
 		return errors.New("PUT If-Match: the ETag did not change")
 	}
 	if _, err := c.Put(ctx, coll, Name, object(2), o1.ETag); !errors.Is(err, caldav.ErrPrecondition) {
-		return fmt.Errorf("PUT with an old If-Match: want 412, got %v", err)
+		return unexpected("PUT with an old If-Match", "412", err)
 	}
 	if err := c.Delete(ctx, coll, Name, o1.ETag); !errors.Is(err, caldav.ErrPrecondition) {
-		return fmt.Errorf("DELETE with an old If-Match: want 412, got %v", err)
+		return unexpected("DELETE with an old If-Match", "412", err)
 	}
 	if err := c.Delete(ctx, coll, Name, o2.ETag); err != nil {
 		return fmt.Errorf("DELETE If-Match: %w", err)
 	}
 	if _, err := c.Get(ctx, coll, Name); !errors.Is(err, caldav.ErrNotFound) {
-		return fmt.Errorf("GET after DELETE: want 404, got %v", err)
+		return unexpected("GET after DELETE", "404", err)
 	}
 	return nil
 }

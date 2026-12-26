@@ -34,8 +34,8 @@ type Resolver interface {
 }
 
 func notFound(err error) bool {
-	var de *net.DNSError
-	return errors.As(err, &de) && de.IsNotFound
+	de, ok := errors.AsType[*net.DNSError](err)
+	return ok && de.IsNotFound
 }
 
 func checkOne(ctx context.Context, r Resolver, domain string) DomainResult {
