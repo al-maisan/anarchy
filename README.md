@@ -77,8 +77,12 @@ them:
   the check that Radicale's users file exists ([#26]).
 - The alert sender, the status file, the daily summary and the heartbeat
   ([#32], [#33]). Core only writes `alert …` lines to its log and
-  pauses pages. Until then watch core's journal for lines with `alert`
-  (`journalctl -u anarchy-core | grep alert`).
+  pauses pages. Until then watch core's journal for lines with `alert`,
+  and for the two fault lines that have no alert kind: `incoming: N
+  copies cannot be read or removed` (a request that core took from the
+  api but cannot read: it waits until you fix the file) and `temp files
+  of a killed run: not all removed`
+  (`journalctl -u anarchy-core | grep -E 'alert|incoming:|temp files'`).
 - The firewall watchdog ([#37]) and the "core stalled" check ([#33]):
   nothing reloads missing firewall rules or tells you that core stopped
   running.
@@ -131,7 +135,7 @@ The single targets:
 | Target | What |
 |---|---|
 | `make lint` | gofmt, `go mod tidy`, vet, staticcheck, shellcheck |
-| `make test` | the Go tests, with the race detector |
+| `make test` | the Go tests, with the race detector; they include the check of the error rules (`internal/errlint`, see `CONTRIBUTING.md`) |
 | `make test-web` | the web app in headless Chrome against a real anarchy-api |
 | `make test-scripts` | the tests of the scripts |
 | `make fuzz` | every `Fuzz…` target for a short time (CI: 4 parallel shards; a failing input is printed base64-encoded in the log) |

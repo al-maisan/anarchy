@@ -16,6 +16,7 @@ import (
 	"github.com/al-maisan/anarchy/internal/buildinfo"
 	"github.com/al-maisan/anarchy/internal/config"
 	"github.com/al-maisan/anarchy/internal/core"
+	"github.com/al-maisan/anarchy/internal/keys"
 	"github.com/al-maisan/anarchy/internal/syncapi"
 )
 
@@ -94,6 +95,93 @@ func TestCoreRun(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(state, "incoming")); err != nil {
 		t.Error("no intake directory")
+	}
+}
+
+// Faults that the run line does not count get their own line: a copy in
+// incoming/ that cannot be read, temp files that cannot be removed. A clean
+// run prints neither.
+func TestCoreRunFaults(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads files and directories of mode 0")
+	}
+	_, _, state := coreEnv(t)
+	var out, errb bytes.Buffer
+	if code := runCore(nil, &out, &errb); code != exitOK || strings.Contains(out.String(), "incoming:") || strings.Contains(out.String(), "temp files") {
+		t.Fatalf("clean run: code %d, out %q, err %q", code, out.String(), errb.String())
+	}
+	if err := os.WriteFile(filepath.Join(state, "incoming", strings.Repeat("a", 64)+".json"), nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	closed := filepath.Join(state, "closed")
+	if err := os.Mkdir(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(closed, 0o700) })
+	out.Reset()
+	if code := runCore(nil, &out, &errb); code != exitOK {
+		t.Fatalf("code %d, err %q", code, errb.String())
+	}
+	for _, want := range []string{"anarchy core: incoming: 1 copies cannot be read or removed\n", "anarchy core: temp files of a killed run: not all removed\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no line %q in %q", want, out.String())
+		}
+	}
+}
+
+// Core's log never names a tenant (design 3.14), also when core cannot
+// start: a service password that does not load is reported under the
+// tenant's label, without the file's name or path. `anarchy check` is an
+// operator command and names the file.
+func TestCoreStartNamesNoTenant(t *testing.T) {
+	_, creds, _ := coreEnv(t)
+	const rule = "service password: want one non-empty line"
+	const tenant = "anna-k7q2x9"
+	svc := filepath.Join(creds, "radicale_svc_"+tenant)
+	if err := os.WriteFile(svc, []byte("a\nb\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nm, err := keys.NewNoMail([]byte(strings.Repeat("k", 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func(want string) {
+		t.Helper()
+		var out, errb bytes.Buffer
+		code := runCore(nil, &out, &errb)
+		if log := out.String() + errb.String(); code != 1 || errb.String() != "anarchy core: "+want+": "+rule+"\n" ||
+			strings.Contains(log, "anna") || strings.Contains(log, "radicale_svc") || strings.Contains(log, creds) {
+			t.Errorf("code %d, out %q, err %q; want %q with the rule and no tenant name, file name or path", code, out.String(), errb.String(), want)
+		}
+	}
+	run(nm.Label(tenant))
+	var out, errb bytes.Buffer
+	if code := runCheck(nil, &out, &errb); code != 1 || !strings.Contains(errb.String(), "settings: credential radicale_svc_"+tenant+": want one non-empty line") {
+		t.Errorf("check: code %d, err %q", code, errb.String())
+	}
+	// Without the never-mail key there is no label: still no name.
+	if err := os.Remove(filepath.Join(creds, "nomail.key")); err != nil {
+		t.Fatal(err)
+	}
+	run("a tenant (no label: the never-mail key does not load)")
+}
+
+// An unknown file in the credentials directory stops core without its
+// name in the log: a mis-named service password file holds a tenant name.
+func TestCoreStartUnknownFile(t *testing.T) {
+	_, creds, _ := coreEnv(t)
+	const name = "radicale_svc_anna-k7q2x9.bak"
+	if err := os.WriteFile(filepath.Join(creds, name), []byte("s\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := runCore(nil, &out, &errb); code != 1 || errb.String() != "anarchy core: "+errUnknownCred.Error()+"\n" || strings.Contains(out.String()+errb.String(), "anna") {
+		t.Errorf("core: code %d, out %q, err %q; want the fixed text without the name", code, out.String(), errb.String())
+	}
+	out.Reset()
+	errb.Reset()
+	if code := runCheck(nil, &out, &errb); code != 1 || !strings.Contains(errb.String(), `settings: credentials: unknown file "`+name+`"`) {
+		t.Errorf("check: code %d, err %q; want the file named", code, errb.String())
 	}
 }
 

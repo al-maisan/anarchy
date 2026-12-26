@@ -61,7 +61,7 @@ func runCore(args []string, stdout, stderr io.Writer) int {
 	defer unlock()
 	app, err := loadCore(state, creds)
 	if err != nil {
-		return fail(err)
+		return fail(labelled(creds, err))
 	}
 	app.Log = stdout
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
@@ -78,7 +78,39 @@ func runCore(args []string, stdout, stderr io.Writer) int {
 	}
 	fmt.Fprintf(stdout, "anarchy core: run: pulled %d (unusable %d, over cap %d, pull %s), turns %d (errors %d), push %s, send %s\n",
 		r.Pull.Added, r.Pull.Unusable, r.Pull.OverCap, status(r.PullErr), r.Turns, r.TurnErrs, status(r.PushErr), status(r.SendErr))
+	// Faults the run line has no place for; counts only, like the rest.
+	// No alert kind exists for them (design 3.14), so the lines do not say
+	// "alert"; the README names them.
+	if r.Unreadable > 0 {
+		fmt.Fprintf(stdout, "anarchy core: incoming: %d copies cannot be read or removed\n", r.Unreadable)
+	}
+	if r.TempErr != nil {
+		fmt.Fprintln(stdout, "anarchy core: temp files of a killed run: not all removed")
+	}
 	return exitOK
+}
+
+var errUnknownCred = errors.New("credentials: an unknown file (`anarchy check` names it)")
+
+// labelled is err for core's log, which never names a tenant (design
+// 3.14): a service password that does not load is reported under the
+// tenant's label, without the file's name, and an unknown file without its
+// name (it can hold a tenant name). `anarchy check` prints the names.
+func labelled(credDir string, err error) error {
+	if _, ok := errors.AsType[*config.UnknownFileError](err); ok { // _: its name must not reach the log
+		return errUnknownCred
+	}
+	se, ok := errors.AsType[*config.ServiceError](err)
+	if !ok {
+		return err
+	}
+	label := "a tenant (no label: the never-mail key does not load)"
+	if k, kerr := config.NoMailKey(credDir); kerr == nil {
+		if nm, kerr := keys.NewNoMail(k); kerr == nil {
+			label = nm.Label(se.User)
+		}
+	}
+	return fmt.Errorf("%s: service password: %w", label, se.Err)
 }
 
 // loadCore reads the config, the tenant files and the credentials and

@@ -196,7 +196,10 @@ func (a *App) rotate() ([]*Tenant, error) {
 	k := st.Next % len(good)
 	out := append(append([]*Tenant{}, good[k:]...), good[:k]...)
 	st.Next = (k + 1) % len(good)
-	b, _ := json.Marshal(st)
+	b, err := json.Marshal(st)
+	if err != nil {
+		return nil, err
+	}
 	return out, core.WriteRunState(a.StateDir, b)
 }
 

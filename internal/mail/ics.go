@@ -101,7 +101,7 @@ func (e *Event) check() error {
 	}
 	for _, a := range []string{e.Organizer, e.Attendee} {
 		if err := fields.Address(a); err != nil {
-			return fmt.Errorf("ics: address: %v", err)
+			return fmt.Errorf("ics: address: %w", err)
 		}
 	}
 	if !e.End.After(e.Start) || e.Sequence < 0 {

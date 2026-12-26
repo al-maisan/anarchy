@@ -4,11 +4,13 @@ package config
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -631,6 +633,55 @@ func TestCredentials(t *testing.T) {
 		if _, err := LoadCoreCredentials(d, false); err == nil {
 			t.Errorf("%s: loaded", name)
 		}
+	}
+}
+
+// A credential that does not load is refused with its rule; the error
+// names the file but never its path. For a service password it is a
+// ServiceError: the tenant apart from the cause, which names no tenant.
+func TestCredentialErrors(t *testing.T) {
+	k := strings.Repeat("k", keySize)
+	const svc = "radicale_svc_anna-k7q2x9"
+	for name, c := range map[string]struct {
+		extra map[string]string
+		want  string
+		user  string // set: a ServiceError of this user
+	}{
+		"short key":           {map[string]string{"master_3": "short"}, "credential master_3: want exactly 32 bytes", ""},
+		"long key":            {map[string]string{"nomail.key": k + "x"}, "credential nomail.key: want exactly 32 bytes", ""},
+		"two lines":           {map[string]string{"smtp.user": "a\nb\n"}, "credential smtp.user: want one non-empty line", ""},
+		"empty password":      {map[string]string{"smtp.password": "\n"}, "credential smtp.password: want one non-empty line", ""},
+		"service: empty":      {map[string]string{svc: ""}, "credential " + svc + ": want one non-empty line", "anna-k7q2x9"},
+		"service: two lines":  {map[string]string{svc: "a\nb\n"}, "credential " + svc + ": want one non-empty line", "anna-k7q2x9"},
+		"service: NUL":        {map[string]string{svc: "a\x00b\n"}, "credential " + svc + ": want one non-empty line", "anna-k7q2x9"},
+		"service: too large":  {map[string]string{svc: strings.Repeat("a", 4097)}, "credential " + svc + ": unreadable or too large", "anna-k7q2x9"},
+		"service: other user": {map[string]string{"radicale_svc_bob-a1b2c3": "\n"}, "credential radicale_svc_bob-a1b2c3: want one non-empty line", "bob-a1b2c3"},
+	} {
+		dir := credDir(t, "", c.extra)
+		_, err := LoadCoreCredentials(dir, false)
+		if err == nil || err.Error() != c.want {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
+			continue
+		}
+		se, ok := errors.AsType[*ServiceError](err)
+		if ok != (c.user != "") || ok && (se.User != c.user || strings.Contains(se.Err.Error(), c.user) || strings.Contains(se.Err.Error(), "radicale")) {
+			t.Errorf("%s: ServiceError %v %+v, want user %q and a cause without it", name, ok, se, c.user)
+		}
+	}
+	// A file that cannot be opened: the cause, never the path.
+	dir := credDir(t, "", nil)
+	for _, n := range []string{"sync.key", svc} {
+		os.Remove(filepath.Join(dir, n))
+		os.Symlink(filepath.Join(dir, "master_1"), filepath.Join(dir, n))
+		_, err := LoadCoreCredentials(dir, false)
+		if err == nil || !strings.HasPrefix(err.Error(), "credential "+n+": cannot open: ") || strings.Contains(err.Error(), dir) || !errors.Is(err, syscall.ELOOP) {
+			t.Errorf("%s as a symlink: %v, want \"cannot open\" with the cause and without the path", n, err)
+		}
+		os.Remove(filepath.Join(dir, n))
+		os.WriteFile(filepath.Join(dir, n), []byte(k), 0o400)
+	}
+	if b, err := NoMailKey(dir); err != nil || string(b) != k {
+		t.Errorf("NoMailKey: %q %v", b, err)
 	}
 }
 

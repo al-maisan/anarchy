@@ -11,6 +11,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -38,7 +39,7 @@ func run(args []string, stdin io.Reader, stderr io.Writer) int {
 	}
 	if args[0] == "pre-push" {
 		if len(args) != 3 {
-			return refuse(stderr, "pre-push", fmt.Errorf("want <remote> <url>"))
+			return refuse(stderr, "pre-push", errors.New("want <remote> <url>"))
 		}
 		if n := gate.SourceNote(dir); n != "" {
 			fmt.Fprintln(stderr, "pre-push: "+n)
@@ -62,7 +63,11 @@ func run(args []string, stdin io.Reader, stderr io.Writer) int {
 	if err != nil {
 		return refuse(stderr, "gh", err)
 	}
-	defer os.RemoveAll(tmp)
+	defer func() {
+		if err := os.RemoveAll(tmp); err != nil {
+			fmt.Fprintln(stderr, "gh: temp directory not removed:", err)
+		}
+	}()
 	text, ghArgs, err := gate.GhText(args[1:], stdin, tmp)
 	if err != nil {
 		return refuse(stderr, "gh", err)
@@ -71,12 +76,12 @@ func run(args []string, stdin io.Reader, stderr io.Writer) int {
 		for _, h := range hits {
 			fmt.Fprintln(stderr, "gh: text holds private words: "+h.Line)
 		}
-		return refuse(stderr, "gh", fmt.Errorf("nothing sent"))
+		return refuse(stderr, "gh", errors.New("nothing sent"))
 	}
 	cmd := exec.Command("gh", ghArgs...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
-		if e, ok := err.(*exec.ExitError); ok {
+		if e, ok := errors.AsType[*exec.ExitError](err); ok {
 			return e.ExitCode()
 		}
 		return refuse(stderr, "gh", err)

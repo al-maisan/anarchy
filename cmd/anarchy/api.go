@@ -76,7 +76,7 @@ func runAPI(args []string, stdout, stderr io.Writer) int {
 	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for _, s := range servers {
-		s.Shutdown(sctx)
+		_ = s.Shutdown(sctx) // the process ends here: a connection still open is cut by the exit
 	}
 	return exitOK
 }

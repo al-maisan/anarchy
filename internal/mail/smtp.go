@@ -114,8 +114,7 @@ const (
 // end of DATA puts off that mail only (Deferred); earlier it is Retry. With
 // the body written, a lost answer is Unknown.
 func classify(err error, stage int) Outcome {
-	var tp *textproto.Error
-	if errors.As(err, &tp) {
+	if tp, ok := errors.AsType[*textproto.Error](err); ok {
 		switch {
 		case tp.Code >= 500 && stage != stageSession:
 			return Failed
@@ -157,20 +156,25 @@ func (r *Relay) Send(ctx context.Context, from, to string, msg []byte) (Outcome,
 	if err != nil {
 		return Retry, fmt.Errorf("smtp: connect: %w", err)
 	}
+	// Without the deadline a silent relay could hold the session, and with
+	// it the run, for ever: the mail waits for the next run.
 	deadline, _ := ctx.Deadline()
-	raw.SetDeadline(deadline)
+	if err := raw.SetDeadline(deadline); err != nil {
+		_ = raw.Close() // the session never started; err is returned
+		return Retry, fmt.Errorf("smtp: deadline: %w", err)
+	}
 	var conn net.Conn = &capConn{Conn: raw, left: maxReplyBytes}
 	if r.Implicit {
 		tc := tls.Client(conn, tlsConf)
 		if err := tc.HandshakeContext(ctx); err != nil {
-			raw.Close()
+			_ = raw.Close() // the session failed; err is returned
 			return Retry, fmt.Errorf("smtp: tls: %w", err)
 		}
 		conn = tc
 	}
 	c, err := smtp.NewClient(conn, r.Host)
 	if err != nil {
-		raw.Close()
+		_ = raw.Close() // the session failed; err is returned
 		return classify(err, stageSession), fmt.Errorf("smtp: greeting: %w", err)
 	}
 	defer c.Close()
@@ -211,6 +215,6 @@ func (r *Relay) Send(ctx context.Context, from, to string, msg []byte) (Outcome,
 	if err := w.Close(); err != nil {
 		return classify(err, stageBody), fmt.Errorf("smtp: end of data: %w", err)
 	}
-	c.Quit()
+	_ = c.Quit() // the relay took the mail: a lost goodbye changes nothing
 	return Accepted, nil
 }

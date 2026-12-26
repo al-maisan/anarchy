@@ -433,8 +433,14 @@ func TestParseEntry(t *testing.T) {
 		"number value":   `{"v":1,"type":"confirm","tenant":"anna-k7q2x9","nonce":"` + nonce + `","token":"` + tok + `"}`,
 		"too large":      `{` + base + `,"type":"confirm","token":"` + strings.Repeat("a", MaxEntry) + `"}`,
 	} {
-		if _, err := ParseEntry([]byte(b)); err == nil {
+		_, err := ParseEntry([]byte(b))
+		if err == nil {
 			t.Errorf("%s: accepted", name)
+		}
+		// Only another format version is ErrUnknownFormat (core logs it as
+		// unknown_format, everything else as malformed).
+		if errors.Is(err, ErrUnknownFormat) != (name == "wrong format") {
+			t.Errorf("%s: %v, ErrUnknownFormat only for another format version", name, err)
 		}
 	}
 }

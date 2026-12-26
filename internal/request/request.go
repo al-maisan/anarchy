@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -278,9 +279,8 @@ func Slot(s string) (string, error) {
 	if err != nil || t.Format("2006-01-02T15:04Z") != m[1] {
 		return "", bad("slot", "not a valid time")
 	}
-	var n int
-	fmt.Sscanf(m[2], "%d", &n)
-	if n < 10 || n > 240 || m[2][0] == '0' {
+	n, err := strconv.Atoi(m[2])
+	if err != nil || n < 10 || n > 240 || m[2][0] == '0' {
 		return "", bad("slot", "length outside 10..240 minutes")
 	}
 	return s, nil
@@ -299,6 +299,6 @@ func Altcha(s string) (string, error) {
 
 // IsError reports whether err is a refused body (and not, say, a bug).
 func IsError(err error) bool {
-	var e *Error
-	return errors.As(err, &e)
+	e, ok := errors.AsType[*Error](err)
+	return ok && e != nil
 }

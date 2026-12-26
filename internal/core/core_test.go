@@ -201,6 +201,33 @@ func TestSeenExpires(t *testing.T) {
 	}
 }
 
+// writeAtomic that cannot finish returns the failing step's error, leaves
+// what was there untouched and no temp file behind.
+func TestWriteAtomicFails(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeAtomic(dir, "a.json", []byte("one")); err != nil {
+		t.Fatal(err)
+	}
+	// The rename fails: a directory that is not empty sits at the name.
+	if err := os.MkdirAll(filepath.Join(dir, "b.json", "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(dir, "b.json", []byte("two")); err == nil {
+		t.Error("a write over a directory: no error")
+	}
+	// The temp file cannot be made.
+	if err := writeAtomic(filepath.Join(dir, "missing"), "c.json", nil); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a write into a missing directory: %v", err)
+	}
+	es, _ := os.ReadDir(dir)
+	if len(es) != 2 {
+		t.Errorf("want a.json and b.json only, got %v", es)
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "a.json")); string(b) != "one" {
+		t.Errorf("a.json: %q", b)
+	}
+}
+
 func TestUnusable(t *testing.T) {
 	in, dir := newIntake(t)
 	bad := strings.Replace(string(entry(t, anna, "Secretname")), `"v":"1"`, `"v":"9"`, 1)
@@ -228,6 +255,45 @@ func TestUnusable(t *testing.T) {
 	log, _ = os.ReadFile(filepath.Join(dir, "unusable.log"))
 	if !strings.Contains(string(log), " damaged_copy ") {
 		t.Error("damaged copy not logged")
+	}
+}
+
+// A copy that has to go but cannot be removed is counted and not logged:
+// else every run would add its line to the unusable log again. Once the
+// removal works it gets its one line.
+func TestWaitingCountsUnremovable(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root removes files from a read-only directory")
+	}
+	dir := t.TempDir()
+	tenants := map[string]bool{anna: true, "bob-a1b2c3": true}
+	in, _ := NewIntake(dir, func(n string) bool { return tenants[n] }, time.Now)
+	in.Pull(context.Background(), &fakeAPI{entries: [][]byte{entry(t, "bob-a1b2c3", "B")}})
+	delete(tenants, "bob-a1b2c3") // bob left the set: his copy has to go
+	incoming := filepath.Join(dir, "incoming")
+	damaged := filepath.Join(incoming, strings.Repeat("a", 64)+".json")
+	os.WriteFile(damaged, []byte("{}"), 0o600)
+	os.Chmod(incoming, 0o500)
+	t.Cleanup(func() { os.Chmod(incoming, 0o700) })
+	for range 2 {
+		w, unreadable, err := in.Waiting()
+		if err != nil || unreadable != 2 || len(w) != 0 {
+			t.Fatalf("copies that cannot be removed: %d unreadable, %v, %v; want 2 and none delivered", unreadable, w, err)
+		}
+	}
+	if log, err := os.ReadFile(filepath.Join(dir, "unusable.log")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("logged before the removal worked: %q %v", log, err)
+	}
+	os.Chmod(incoming, 0o700)
+	if w, unreadable, err := in.Waiting(); err != nil || unreadable != 0 || len(w) != 0 {
+		t.Fatalf("after the removal works: %d %v %v", unreadable, w, err)
+	}
+	log, _ := os.ReadFile(filepath.Join(dir, "unusable.log"))
+	if strings.Count(string(log), " damaged_copy ") != 1 || strings.Count(string(log), " unknown_tenant ") != 1 || strings.Count(string(log), "\n") != 2 {
+		t.Errorf("want one line per removed copy, got %q", log)
+	}
+	if es, _ := os.ReadDir(incoming); len(es) != 0 {
+		t.Errorf("%d copies left", len(es))
 	}
 }
 

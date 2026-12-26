@@ -634,6 +634,11 @@ func TestSent(t *testing.T) {
 	if err := Sent(r, MailConfirm, t0); err == nil || err.Error() != "booking: mail not due" {
 		t.Errorf("sent twice: %v", err)
 	}
+	// Data that does not decode: a fixed text, nothing of the data.
+	r.Data = []byte(`{"mails":{"canary-guest":1}}`)
+	if err := Sent(r, MailConfirm, t0); err == nil || err.Error() != "booking: malformed booking data" {
+		t.Errorf("malformed data: %v", err)
+	}
 }
 
 // A request in booking whose event is not written yet still holds its

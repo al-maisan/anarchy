@@ -72,7 +72,7 @@ func verify(key []byte, method, requestURI string, counter, timeMS uint64, body 
 	if err != nil || len(got) != sha256.Size {
 		return false
 	}
-	want, _ := b64.Strict().DecodeString(Sign(key, method, requestURI, counter, timeMS, body))
+	want, _ := b64.Strict().DecodeString(Sign(key, method, requestURI, counter, timeMS, body)) // Sign's own output always decodes
 	return hmac.Equal(got, want)
 }
 
@@ -156,6 +156,10 @@ func (e *Entry) Marshal() ([]byte, error) {
 	return b, err
 }
 
+// ErrUnknownFormat: the entry is well-formed JSON of another format
+// version (`v`). Core logs it apart from a malformed entry (design 3.5).
+var ErrUnknownFormat = errors.New("unknown entry format")
+
 // ParseEntry decodes and checks an entry (the core side): strict JSON (see
 // request.Strict), a known format and type, a tenant name, a nonce, and the
 // fields of its type under the field rules of design 3.7 and 3.12.
@@ -168,7 +172,7 @@ func ParseEntry(b []byte) (*Entry, error) {
 		return nil, err
 	}
 	if m["v"] != Format {
-		return nil, errors.New("unknown entry format")
+		return nil, ErrUnknownFormat
 	}
 	want, ok := fieldsOf[m["type"]]
 	if !ok {

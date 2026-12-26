@@ -100,7 +100,7 @@ func (c *Counter) Next() (uint64, error) {
 		var d *os.File
 		if d, err = os.Open(filepath.Dir(c.path)); err == nil {
 			err = d.Sync()
-			d.Close()
+			_ = d.Close() // a directory opened to sync it: nothing left to lose
 		}
 	}
 	if err != nil {
@@ -230,8 +230,11 @@ func (c *Client) Ack(ctx context.Context, hashes []string) error {
 	if len(hashes) > maxAckHashes {
 		return errors.New("too many hashes")
 	}
-	b, _ := json.Marshal(Ack{V: Format, Hashes: append([]string{}, hashes...)})
-	_, err := c.do(ctx, http.MethodPost, "/sync/ack", b, maxSmallResp)
+	b, err := json.Marshal(Ack{V: Format, Hashes: append([]string{}, hashes...)})
+	if err != nil {
+		return err
+	}
+	_, err = c.do(ctx, http.MethodPost, "/sync/ack", b, maxSmallResp)
 	return err
 }
 

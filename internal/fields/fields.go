@@ -92,7 +92,7 @@ func Address(s string) error {
 		}
 	}
 	if err := Hostname(strings.ToLower(domain)); err != nil {
-		return fmt.Errorf("domain: %v", err)
+		return fmt.Errorf("domain: %w", err)
 	}
 	return nil
 }
