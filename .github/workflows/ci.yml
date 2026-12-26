@@ -20,11 +20,18 @@ on:
 # checkout needs none).
 permissions: {}
 
-# The Go cache (build and module cache) is written only by the `checks` job
-# on main (push or schedule), never by a PR run, so a PR can neither plant
-# results for its own later runs nor for main. Every Go job restores it,
-# except `repro`, which uses no cache at all. Tests run with -count=1, so a
-# restored cache never stands in for running a test.
+# A new push to a PR cancels that PR's older run (its `test` check is then
+# cancelled, never green). Runs on main and the daily run are never
+# cancelled: each has its own group.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+# The caches (Go build and module cache; the caddy binary of `examples`) are
+# written only on main (push or schedule), never by a PR run, so a PR can
+# neither plant results for its own later runs nor for main. Every Go job
+# restores the Go cache, except `repro`, which uses no cache at all. Tests
+# run with -count=1, so a restored cache never stands in for running a test.
 jobs:
   checks:
     runs-on: ubuntu-26.04
@@ -43,10 +50,9 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-2
           restore-keys: go-${{ runner.os }}-
       - run: make lint
-      - run: make test
       - run: make spdx
       - run: make licences
       - run: make vuln
@@ -55,6 +61,11 @@ jobs:
       # patch release is out, raise the toolchain line in go.mod.
       - if: github.event_name == 'schedule'
         run: make go-version
+      # Before a save only: build what the other jobs build, so the saved
+      # cache holds it: the tests plain and with -race (running none) and
+      # every fuzz target (one input each).
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.gocache.outputs.cache-hit != 'true'
+        run: go test -count=1 -run '^$' ./... && go test -race -count=1 -run '^$' ./... && make fuzz FUZZTIME=1x
       - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.gocache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -62,6 +73,32 @@ jobs:
             ~/.cache/go-build
             ~/go/pkg/mod
           key: ${{ steps.gocache.outputs.cache-primary-key }}
+
+  # `make test` in three jobs (see the Makefile): two groups of slow tests
+  # and all the others. A failing part does not cancel the others.
+  unit:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [a, b, rest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-2
+          restore-keys: go-${{ runner.os }}-
+      - run: make test PART=${{ matrix.part }}
 
   scripts:
     runs-on: ubuntu-26.04
@@ -79,11 +116,11 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-2
           restore-keys: go-${{ runner.os }}-
       - run: make test-scripts
 
-  # The fuzz targets in 4 parallel shards; every target still gets the full
+  # The fuzz targets in 8 parallel shards; every target still gets the full
   # FUZZTIME. A failing shard does not cancel the others.
   fuzz:
     runs-on: ubuntu-26.04
@@ -91,7 +128,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -105,9 +142,9 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-2
           restore-keys: go-${{ runner.os }}-
-      - run: make fuzz SHARD=${{ matrix.shard }} SHARDS=4
+      - run: make fuzz SHARD=${{ matrix.shard }} SHARDS=8
       # A failing target leaves its input as a new file under testdata/fuzz/;
       # print each such regular file (never a symlink) base64-encoded, so it
       # outlives the runner. To reproduce, decode it into the same path and
@@ -142,18 +179,34 @@ jobs:
   examples:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    env:
+      CADDY: v2.11.9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - id: go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
           cache: false
       - run: sudo apt-get install -y --no-install-recommends nftables
+      # The caddy binary, as a run on main built it (the step below) with
+      # this Go and this caddy version; a PR run never saves one.
+      - id: caddy
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bin/caddy
+          key: caddy-${{ runner.os }}-go${{ steps.go.outputs.go-version }}-${{ env.CADDY }}
       # Pinned; the module is checked against the Go checksum database.
-      - run: GOBIN="$RUNNER_TEMP/bin" go install github.com/caddyserver/caddy/v2/cmd/caddy@v2.11.9
+      - if: steps.caddy.outputs.cache-hit != 'true'
+        run: GOBIN="$RUNNER_TEMP/bin" go install "github.com/caddyserver/caddy/v2/cmd/caddy@$CADDY"
       - run: PATH="$RUNNER_TEMP/bin:$PATH" REQUIRE_TOOLS=1 make examples
+      - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.caddy.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/bin/caddy
+          key: ${{ steps.caddy.outputs.cache-primary-key }}
 
   # Integration tests against a throwaway Radicale (design 6): the pinned
   # version (scripts/radicale/requirements.txt, installed by hash), the
@@ -177,7 +230,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-2
           restore-keys: go-${{ runner.os }}-
       - run: sudo apt-get install -y --no-install-recommends nftables
       - run: make build
@@ -203,7 +256,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+          key: go-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}-2
           restore-keys: go-${{ runner.os }}-
       - run: google-chrome --version
       - run: |
@@ -214,7 +267,7 @@ jobs:
   # succeeded (a failed, cancelled or skipped job fails it).
   test:
     if: always()
-    needs: [checks, scripts, fuzz, repro, examples, radicale, web]
+    needs: [checks, unit, scripts, fuzz, repro, examples, radicale, web]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
