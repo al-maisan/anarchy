@@ -2,11 +2,42 @@
 
 # anarchy
 
-A self-hosted booking page for CalDAV calendars on Radicale: guests pick a
-free slot, confirm by email, and the appointment lands in the host's
-calendar.
+**A self-hosted booking page for CalDAV calendars on Radicale.**
+
+[![ci](https://github.com/al-maisan/anarchy/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/al-maisan/anarchy/actions/workflows/ci.yml)
+
+Guests pick a free slot, confirm by email, and the appointment lands in the
+host's calendar.
+
+> In development, **not ready for real use yet**. See [Status](#status).
+
+<p align="center"><img src="docs/screenshot-booking.png" alt="The booking page: a week view with free slots" width="640"></p>
+
+The booking page (week view) with example data: the web app from
+`make web` in headless Chrome, against a real `anarchy api`.
+
+## Why
+
 Built for people who run their own server and want to offer calendars and
 booking pages to their circle, without tracking and without a big platform.
+
+- The appointments live in your own Radicale; anarchy reads and writes
+  them over CalDAV.
+- The public part (`anarchy api`) holds no calendar or mail password.
+- The booking page is a static web app.
+- Free software: AGPL-3.0-or-later.
+
+## Contents
+
+- [Status](#status)
+- [How it works](#how-it-works)
+- [Build and test](#build-and-test)
+- [Run](#run)
+- [Configuration](#configuration)
+- [Documentation](#documentation)
+- [Legal](#legal)
+- [Security](#security)
+- [Licence](#licence)
 
 ## Status
 
