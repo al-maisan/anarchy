@@ -128,7 +128,7 @@ func (resolver) LookupHost(context.Context, string) ([]string, error) {
 	return []string{"192.0.2.1"}, nil
 }
 
-var linkMailRe = regexp.MustCompile(`https://book\.example\.org/` + tenant + `(/(?:confirm|reschedule)#t=[0-9a-f-]{36}\.[A-Za-z0-9_-]{43})\r?\n`)
+var linkMailRe = regexp.MustCompile(`https://book\.example\.org/` + tenant + `(/(?:confirm|reschedule)#t=[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}&s=\S+)\r?\n`)
 
 // links returns the confirm or reschedule links of a mail, as paths.
 func links(m sent) []string {
@@ -252,8 +252,15 @@ func browserMove(t *testing.T, b *tab) {
 	if len(mails) != 1 || mails[0].to != "guest@example.org" || len(links(mails[0])) != 1 {
 		t.Fatalf("confirm mail: %+v", mails)
 	}
+	if l := links(mails[0])[0]; !strings.HasSuffix(l, "&s="+booked) {
+		t.Fatalf("confirm link %q: no &s=%s", l, booked)
+	}
 	b.open(web.URL + "/" + tenant + links(mails[0])[0])
 	b.wait(`!document.getElementById("form").hidden`)
+	// The page shows the link's slot only if it is in the page's own format.
+	if got := b.eval(`document.getElementById("slot").textContent`); !strings.Contains(got, "Booking: ") || !strings.Contains(got, "(30 min, UTC)") {
+		t.Fatalf("confirm page: slot %q", got)
+	}
 	b.eval(`document.getElementById("altcha").verify()`)
 	b.wait(`document.getElementById("altcha").getState() === "verified"`)
 	b.eval(`document.getElementById("send").click()`)
@@ -263,7 +270,8 @@ func browserMove(t *testing.T, b *tab) {
 		t.Fatalf("booked mails: %+v", mails)
 	}
 	guest, host := links(mails[0]), links(mails[1])
-	if len(guest) != 1 || len(host) != 1 || !strings.HasPrefix(guest[0], "/reschedule#t=") || !strings.HasPrefix(host[0], "/reschedule#t=") {
+	if len(guest) != 1 || len(host) != 1 || !strings.HasPrefix(guest[0], "/reschedule#t=") || !strings.HasPrefix(host[0], "/reschedule#t=") ||
+		!strings.HasSuffix(guest[0], "&s="+booked) || !strings.HasSuffix(host[0], "&s="+booked) {
 		t.Fatalf("booked mails: links %q %q", guest, host)
 	}
 	id := guest[0][len("/reschedule#t="):][:36]

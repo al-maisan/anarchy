@@ -765,6 +765,8 @@ func TestSendMoveMails(t *testing.T) {
 				t.Errorf("%s: a move mail lacks %q", p, want)
 			}
 		}
+		wantLinks(t, guest, slotB, 2)
+		wantLinks(t, notice, slotB, 2)
 		if !strings.Contains(guest, "reschedule#t="+gr) || strings.Contains(guest, old) || strings.Contains(guest, hr) ||
 			!strings.Contains(notice, "reschedule#t="+hr) || !strings.Contains(notice, hc) || strings.Contains(notice, "Reply-To:") {
 			t.Errorf("%s: links or Reply-To wrong", p)

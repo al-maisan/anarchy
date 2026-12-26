@@ -261,7 +261,7 @@ func (o *Outbox) build(j job) (msg []byte, to string, err error) {
 	}
 	link := func(route string, p keys.Purpose, gen uint64) (string, error) {
 		tok, err := keys.Token(tk, r.ID, p, gen)
-		return o.BaseURL + "/" + t.Name + "/" + route + "#t=" + tok, err
+		return o.BaseURL + "/" + t.Name + "/" + route + "#t=" + tok + "&s=" + r.d.Slot, err // the slot only for display (design 3.2)
 	}
 	page := o.BaseURL + "/" + t.Name + "/"
 	m := mail.Message{FromName: t.DisplayName, From: t.Sender, To: r.d.Email, ReplyTo: o.ReplyTo, IDDomain: o.IDDomain, Date: o.Now()}

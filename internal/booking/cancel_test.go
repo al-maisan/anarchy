@@ -428,7 +428,9 @@ func TestSendCancelMails(t *testing.T) {
 		if len(relay.mails) != 1 || relay.mails[0].to != to {
 			t.Fatalf("cancel failed, host %v: %+v", host, relay.mails)
 		}
-		if m := decoded(t, relay.mails[0].msg); !strings.Contains(m, "/anna-k7q2x9/cancel#t="+tok) || !strings.Contains(m, "still stands") {
+		m := decoded(t, relay.mails[0].msg)
+		wantLinks(t, m, r.d.Slot, 1)
+		if !strings.Contains(m, "/anna-k7q2x9/cancel#t="+tok) || !strings.Contains(m, "still stands") {
 			t.Errorf("cancel failed, host %v:\n%s", host, m)
 		}
 	}

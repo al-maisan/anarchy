@@ -11,6 +11,8 @@ import (
 	"mime/multipart"
 	"net"
 	netmail "net/mail"
+	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -127,7 +129,52 @@ func (g *rig) newReq(t *testing.T, email string) *req {
 	return g.byEmail(t, email)
 }
 
-var confirmLinkRe = regexp.MustCompile(`https://book\.example\.org/anna-k7q2x9/confirm#t=([0-9a-f-]{36}\.[A-Za-z0-9_-]{43})`)
+var confirmLinkRe = regexp.MustCompile(`https://book\.example\.org/anna-k7q2x9/confirm#t=([0-9a-f-]{36}\.[A-Za-z0-9_-]{43})&`)
+
+// pageSlotRe is the page's own slot pattern (slotRe in web/_/app.js), so
+// the mails and the page cannot drift apart.
+func pageSlotRe(t *testing.T) *regexp.Regexp {
+	t.Helper()
+	b, err := os.ReadFile("../../web/_/app.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`const slotRe = /(.+)/;`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("no slotRe in app.js")
+	}
+	return regexp.MustCompile(strings.ReplaceAll(string(m[1]), `\/`, "/"))
+}
+
+var mailLinkRe = regexp.MustCompile(`/(confirm|cancel|reschedule|nomail)#(\S+)`)
+
+// wantLinks checks a mail's links (design 3.2): n token links of a
+// booking, each "#t=<token>&s=<slot>" with this slot in the page's
+// format; a nomail link has no slot.
+func wantLinks(t *testing.T, msg, slot string, n int) {
+	t.Helper()
+	re, got := pageSlotRe(t), 0
+	for _, m := range mailLinkRe.FindAllStringSubmatch(msg, -1) {
+		p, err := url.ParseQuery(m[2])
+		if err != nil || len(p["t"]) != 1 {
+			t.Errorf("link %q: %v", m[0], err)
+			continue
+		}
+		if m[1] == "nomail" {
+			if len(p) != 1 {
+				t.Errorf("nomail link with more than a token: %q", m[0])
+			}
+			continue
+		}
+		got++
+		if len(p) != 2 || len(p["s"]) != 1 || p.Get("s") != slot || !re.MatchString(p.Get("s")) {
+			t.Errorf("link %q: want &s=%s in the page's format", m[0], slot)
+		}
+	}
+	if got != n {
+		t.Errorf("%d booking links, want %d:\n%s", got, n, msg)
+	}
+}
 
 // The confirm mail: sent after an attempt record, the link verifies, no
 // guest text in it, the request moves to confirm_sent and the link's
@@ -150,6 +197,7 @@ func TestSendConfirm(t *testing.T) {
 		t.Fatalf("mails %+v", relay.mails)
 	}
 	msg := decoded(t, relay.mails[0].msg)
+	wantLinks(t, msg, slotA, 1)
 	m := confirmLinkRe.FindStringSubmatch(msg)
 	if m == nil {
 		t.Fatalf("no confirm link:\n%s", msg)
@@ -328,6 +376,8 @@ func TestSendBooked(t *testing.T) {
 			t.Errorf("guest mail lacks %q", want)
 		}
 	}
+	wantLinks(t, guest, slotA, 2)
+	wantLinks(t, notice, slotA, 2)
 	if !strings.Contains(notice, "METHOD:REQUEST") || strings.Contains(notice, "Reply-To:") {
 		t.Error("notice: no event, or a Reply-To")
 	}
