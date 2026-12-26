@@ -29,7 +29,7 @@ var (
 const probeLimit = 60 * time.Second
 
 // runCheck is `anarchy check` (design 3.5, 4): under core's file lock it
-// reads the main config, the credentials and every tenant file with all
+// reads the main config, the credentials, the tenant list and every tenant file with all
 // their checks (3.20), then probes the four CalDAV features in each
 // tenant's bookings collection as its service user. Any failure exits 1.
 // Started by root through anarchyctl, as anarchy-core.
@@ -77,12 +77,20 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintf(stdout, "anarchy check: tenant %s: ok\n", t.Name)
 	}
+	for _, n := range app.Adding {
+		bad++
+		fmt.Fprintf(stderr, "anarchy check: tenant %s: tenant add has not finished, no page\n", n)
+	}
+	for _, n := range app.Unlisted { // a tenant name: safe to print
+		bad++
+		fmt.Fprintf(stderr, "anarchy check: tenant file %s: not in the tenant list, no page\n", n)
+	}
 	for _, n := range app.BadFiles { // untrusted file names: quoted, ASCII only
 		bad++
 		fmt.Fprintf(stderr, "anarchy check: tenant file %+q: file name is not a tenant name\n", n)
 	}
 	if bad > 0 {
-		return fail(fmt.Errorf("%d of %d tenants failed", bad, len(app.Tenants)+len(app.BadFiles)))
+		return fail(fmt.Errorf("%d of %d tenants and files failed", bad, len(app.Tenants)+len(app.Adding)+len(app.Unlisted)+len(app.BadFiles)))
 	}
 	fmt.Fprintf(stdout, "anarchy check: ok (%d tenants)\n", len(app.Tenants))
 	return exitOK

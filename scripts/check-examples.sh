@@ -42,6 +42,20 @@ want $shared User anarchy-core
 	fail "anarchy-cli.service.d/shared.conf must be a symlink to ../anarchy-core.service.d/shared.conf"
 [ "$(ls -A "$ex/systemd/anarchy-cli.service.d")" = shared.conf ] && [ "$(ls -A "$ex/systemd/anarchy-core.service.d")" = shared.conf ] ||
 	fail "the core and CLI drop-in directories must hold shared.conf only"
+# The root helper's transient unit (design 3.17): root, no network, writes
+# only /etc/anarchy, and the marker without which the helper refuses.
+prov=systemd/anarchy-provision.service.d/sandbox.conf
+want $prov User root
+want $prov ReadWritePaths /etc/anarchy
+want $prov PrivateNetwork yes
+want $prov RestrictAddressFamilies none
+want $prov Environment ANARCHY_UNIT=anarchy-provision
+want $prov CapabilityBoundingSet "CAP_CHOWN CAP_DAC_READ_SEARCH"
+# @privileged holds @chown: the helper must get it back (last), core must not.
+[ "$(key $prov SystemCallFilter | tail -n 1)" = @chown ] || fail "$prov: the last SystemCallFilter= must be @chown"
+! key $shared SystemCallFilter | grep -q chown || fail "$shared: core must not get @chown"
+[ "$(ls -A "$ex/systemd/anarchy-provision.service.d")" = sandbox.conf ] ||
+	fail "the helper's drop-in directory must hold sandbox.conf only"
 want systemd/anarchy-api.service RestrictAddressFamilies none
 want systemd/anarchy-api.service PrivateNetwork yes
 sync_port=$(key systemd/anarchy-sync.socket ListenStream | sed -n 's/^127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p')
@@ -62,7 +76,10 @@ if command -v systemd-analyze >/dev/null; then
 	root=$(mktemp -d)
 	mkdir -p "$root/etc/systemd/system"
 	cp -a "$ex/systemd/." "$root/etc/systemd/system/"
-	units=""
+	# anarchyctl starts the helper as a transient unit: a stand-in with its
+	# command line, so its drop-in is read and scored like the others.
+	printf '[Service]\nType=exec\nExecStart=/usr/local/lib/anarchy/anarchy-provision\n' >"$root/etc/systemd/system/anarchy-provision.service"
+	units="anarchy-provision.service"
 	for u in "$ex"/systemd/*.service "$ex"/systemd/*.socket "$ex"/systemd/*.timer "$ex"/systemd/*.mount; do
 		units="$units ${u##*/}"
 	done
@@ -71,7 +88,7 @@ if command -v systemd-analyze >/dev/null; then
 	if printf '%s\n' "$out" | grep -E 'Unknown key|Unknown section|Failed to parse|Invalid|unknown lvalue'; then
 		fail "systemd units do not parse cleanly"
 	fi
-	for u in "$ex"/systemd/*.service; do
+	for u in "$ex"/systemd/*.service anarchy-provision.service; do
 		systemd-analyze security --offline=true --root="$root" --threshold=15 "$(basename "$u")" >/dev/null 2>&1 ||
 			fail "$u: exposure above 1.5"
 	done

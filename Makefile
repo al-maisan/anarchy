@@ -24,6 +24,7 @@ radicale:
 
 build:
 	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/anarchy ./cmd/anarchy
+	CGO_ENABLED=0 go build -trimpath -ldflags '$(LDFLAGS)' -o bin/anarchy-provision ./cmd/anarchy-provision
 
 # -count=1: test results are never taken from the build cache. CI runs the
 # tests in three jobs: PART=a and PART=b run the tests matching their

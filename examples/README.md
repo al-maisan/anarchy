@@ -16,7 +16,9 @@ freely. Source files here carry `SPDX-License-Identifier: MIT`.
 | `systemd/anarchy-api.socket`, `anarchy-sync.socket`, `anarchy-api.service` | `/etc/systemd/system/` | anarchy-api with its two handed-over sockets, no network of its own |
 | `systemd/anarchy-core.service`, `anarchy-core.timer` | `/etc/systemd/system/` | anarchy-core, a oneshot 30 s after the previous run |
 | `systemd/anarchy-core.service.d/shared.conf`, `anarchy-cli.service.d/shared.conf` (a symlink to it) | `/etc/systemd/system/` (copy with `cp -a`, so the symlink stays) | what core and the CLI share: user, state, lock, credentials, sandbox, limits, rules check |
-| `scripts/anarchyctl` | `/usr/local/sbin/` | root runs the CLI through it (`anarchyctl check`, `resume`, `migrate`, `cancel --request <id>`, `tenant pause <tenant>`, `tenant resume <tenant>`, `nomail --remove -` with the address on stdin): the subcommand runs as anarchy-core in the transient unit `anarchy-cli.service` |
+| `scripts/anarchyctl` | `/usr/local/sbin/` | root runs the CLI through it (`anarchyctl check`, `resume`, `migrate`, `cancel --request <id>`, `tenant pause <tenant>`, `tenant resume <tenant>`, `nomail --remove -` with the address on stdin): the subcommand runs as anarchy-core in the transient unit `anarchy-cli.service`. `tenant add`, `show` and `set` run the root helper instead (next rows) |
+| `bin/anarchy-provision` (built by `make build`) | `/usr/local/lib/anarchy/` | the root helper: the only writer of the tenant list and the tenant files |
+| `systemd/anarchy-provision.service.d/sandbox.conf` | `/etc/systemd/system/anarchy-provision.service.d/` | the helper's sandbox in the transient unit `anarchy-provision.service`: root, no network, writes only `/etc/anarchy`; without it the helper refuses to run |
 | `systemd/var-lib-anarchy.mount` | `/etc/systemd/system/` | core's state on its own small filesystem (create the image as its comment says) |
 | `caddy/Caddyfile` | your Caddy config | TLS, the web app from `/usr/share/anarchy/web` (`make web` builds it into `bin/web/`; only its routes, 404 for the rest), `/api/*` to the unix socket with a header allowlist |
 
@@ -76,23 +78,42 @@ Switch Radicale once to it (`[rights] type = from_file`,
 once; adding a tenant never changes it. Own rules go after the third rule,
 at your own risk. `make radicale` runs the rights tests against it.
 
-## Adding a page by hand
+## Adding a page
 
-Until `anarchyctl tenant add` and `set` exist (#25), root does this for a
-page `<name>` (3 to 30 characters of `a-z`, `0-9`, `-`):
-
-1. Radicale: the user `<name>` and the service user `svc_<name>` in
-   Radicale's users file, and the two calendar collections
-   `<name>/calendar` and `<name>/bookings`, created as the user `<name>`.
-   Core creates neither.
-2. The service user's password, one line, in
-   `/etc/anarchy/credentials/radicale/svc_<name>` (root only, like the
-   other credentials).
-3. The tenant file `/etc/anarchy/tenants/<name>.toml` from
-   `tenant.example.toml`, owner `root:anarchy-core`, mode `0640`. Core
-   does not check owner or mode: a file others can write lets them change
-   the page.
+1. `anarchyctl tenant add <first-name>` adds the page and prints its name:
+   the first name, a hyphen and 6 random characters (`anna-k7q2x9`). For
+   a person who already has a Radicale account:
+   `anarchyctl tenant add <first-name> --existing-user <user>`, and
+   `--calendar <user>/<collection>` when the calendar that blocks slots is
+   not `<user>/calendar`; then it prints two rules to put before rule 1 of
+   the rights file (restart Radicale once). It refuses while Radicale's
+   users file has a `svc_` line that is no tenant's service user.
+2. Radicale, by hand until #26 does it: the user (`<name>`, or the
+   existing user) and its service user `svc_<user>` in the users file, the
+   collections `<user>/calendar` (as the user) and `<user>/bookings`, and
+   the service user's password, one line, in
+   `/etc/anarchy/credentials/radicale/svc_<user>` (root only, like the
+   other credentials). Core creates neither collection.
+3. The settings: copy `tenant.example.toml`, edit it, then
+   `anarchyctl tenant set <name> < file`. It checks the file as core loads
+   it and writes nothing when anything is wrong. Until then the page is off;
+   without weekly hours it offers no slots. `anarchyctl tenant show <name>`
+   says whether the settings load.
 4. `anarchyctl check`.
+
+Only the helper writes `/etc/anarchy/tenants.list` and the tenant files
+(owner root, group anarchy-core, mode 0640); do not edit them by hand: core
+refuses a tenant list that is not in the helper's exact form. A tenant file
+whose name is not in the list has no page, and `anarchyctl check` names it.
+
+**Pages made by hand before the tenant list (v0.2.0 and older)** have no
+page now. Add each again with
+`anarchyctl tenant add <first-name> --existing-user <old name>` (its
+`svc_<old name>` line and password stay as they are), then
+`anarchyctl tenant set <new name> < /etc/anarchy/tenants/<old name>.toml`
+and remove the old file. The page gets a new name, so links in mails sent
+before stop working; requests waiting in the api for the old name are
+dropped.
 
 ## Clearing `gone_mass`
 

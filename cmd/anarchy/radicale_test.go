@@ -68,6 +68,7 @@ func TestRadicaleCheck(t *testing.T) {
 	if err := os.Rename(filepath.Join(etc, "tenants", old+".toml"), filepath.Join(etc, "tenants", checkTenant+".toml")); err != nil {
 		t.Fatal(err)
 	}
+	listTenants(t, etc, checkTenant)
 	if err := os.Remove(filepath.Join(creds, "radicale_svc_"+old)); err != nil {
 		t.Fatal(err)
 	}

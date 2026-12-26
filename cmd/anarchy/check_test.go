@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/al-maisan/anarchy/internal/config"
 	"github.com/al-maisan/anarchy/internal/core"
 	"github.com/al-maisan/anarchy/internal/probe"
 	"github.com/al-maisan/anarchy/internal/probe/probetest"
@@ -63,7 +64,7 @@ func TestCheckNoExpand(t *testing.T) {
 		t.Fatalf("exit %d", code)
 	}
 	if !strings.Contains(errb.String(), "tenant anna-k7q2x9: calendar-query: no server-side expand") ||
-		!strings.Contains(errb.String(), "1 of 1 tenants failed") {
+		!strings.Contains(errb.String(), "1 of 1 tenants and files failed") {
 		t.Errorf("stderr: %q", errb.String())
 	}
 	if f.Has(probe.Name) {
@@ -79,12 +80,13 @@ func TestCheckSettings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(etc, "tenants", "bad-x1y2z3.toml"), []byte("slot_length = \"7m\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	listTenants(t, etc, "anna-k7q2x9", "bad-x1y2z3")
 	var out, errb bytes.Buffer
 	if code := run([]string{"check"}, &out, &errb); code != 1 {
 		t.Fatalf("exit %d", code)
 	}
 	if !strings.Contains(errb.String(), "tenant bad-x1y2z3: slot_length: 7m0s is outside") || !strings.Contains(out.String(), "tenant anna-k7q2x9: ok") ||
-		!strings.Contains(errb.String(), "1 of 2 tenants failed") {
+		!strings.Contains(errb.String(), "1 of 2 tenants and files failed") {
 		t.Errorf("stdout %q, stderr %q", out.String(), errb.String())
 
 	}
@@ -118,7 +120,7 @@ func TestCheckBadTenantFile(t *testing.T) {
 	if !strings.Contains(e, `tenant file "Bad.toml": file name is not a tenant name`) ||
 		!strings.Contains(e, `tenant file "x\x1b[2J\u202e\xff\u0430.toml": file name is not a tenant name`) ||
 		!strings.Contains(e, `tenant file "api.toml": file name is not a tenant name`) ||
-		!strings.Contains(e, "3 of 4 tenants failed") || !strings.Contains(out.String(), "tenant anna-k7q2x9: ok") {
+		!strings.Contains(e, "3 of 4 tenants and files failed") || !strings.Contains(out.String(), "tenant anna-k7q2x9: ok") {
 		t.Errorf("stdout %q, stderr %q", out.String(), e)
 	}
 	for _, r := range e {
@@ -210,5 +212,46 @@ func TestRootRefused(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := run([]string{"version"}, &out, &errb); code != exitOK {
 		t.Errorf("version as root: exit %d", code)
+	}
+}
+
+// A tenant file not in the tenant list and a tenant whose add has not
+// finished have no page: check fails and names them; the listed tenant is
+// still probed.
+func TestCheckUnlistedAndAdding(t *testing.T) {
+	f := &probetest.Fake{}
+	etc, _ := checkEnv(t, f)
+	tf, err := os.ReadFile(filepath.Join(etc, "tenants", "anna-k7q2x9.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"lost-a1b2c3", "new-d4e5f6"} {
+		if err := os.WriteFile(filepath.Join(etc, "tenants", n+".toml"), tf, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l := &config.TenantList{V: 1, Tenants: []config.ListEntry{
+		{Name: "anna-k7q2x9", Status: config.StatusActive, RadicaleUser: "anna-k7q2x9", AccountManaged: true, BusyCollection: "anna-k7q2x9/calendar"},
+		{Name: "new-d4e5f6", Status: config.StatusAdding, RadicaleUser: "new-d4e5f6", AccountManaged: true, BusyCollection: "new-d4e5f6/calendar"},
+	}}
+	writeList(t, etc, l)
+	var out, errb bytes.Buffer
+	if code := run([]string{"check"}, &out, &errb); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	e := errb.String()
+	if !strings.Contains(e, "tenant file lost-a1b2c3.toml: not in the tenant list, no page") ||
+		!strings.Contains(e, "tenant new-d4e5f6: tenant add has not finished, no page") ||
+		!strings.Contains(e, "2 of 3 tenants and files failed") || !strings.Contains(out.String(), "tenant anna-k7q2x9: ok") {
+		t.Errorf("stdout %q, stderr %q", out.String(), e)
+	}
+	// A list that does not parse stops check before any probe.
+	if err := os.WriteFile(filepath.Join(etc, "tenants.list"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errb.Reset()
+	if code := run([]string{"check"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "settings: tenant list: version 0") || out.Len() != 0 {
+		t.Errorf("broken list: exit %d, stdout %q, stderr %q", code, out.String(), errb.String())
 	}
 }

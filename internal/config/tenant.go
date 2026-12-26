@@ -325,13 +325,30 @@ func (s *Settings) check(m *Main, tenants int) error {
 	return nil
 }
 
-// Tenant is one tenant file after loading; Name is always a tenant name.
-// Err is set when the file does not fit; that tenant's page is then off
-// (paused with reason config) while the others run.
+// Tenant is one tenant of the tenant list after loading its file; Name is
+// always a tenant name. Err is set when the file does not fit or the
+// tenant is being deleted; that tenant's page is then off (paused with
+// reason config) while the others run.
 type Tenant struct {
 	Name     string
+	Entry    ListEntry
 	Settings Settings
 	Err      error
+}
+
+// TenantSet is what LoadTenants found.
+type TenantSet struct {
+	// Tenants are the tenants of the list with status active or deleting,
+	// sorted by name.
+	Tenants []Tenant
+	// Adding are the tenants whose tenant add has not finished: no page.
+	Adding []string
+	// Unlisted are the tenant files whose name is a tenant name but not in
+	// the tenant list: no page.
+	Unlisted []string
+	// BadNames are the tenant files whose name is not a tenant name: not
+	// read, no page. Untrusted: print them escaped, never log them.
+	BadNames []string
 }
 
 var nameRe = regexp.MustCompile(`^[a-z0-9-]{3,30}$`)
@@ -346,40 +363,63 @@ var reserved = map[string]bool{"api": true}
 // nameRe and is not reserved.
 func ValidTenantName(n string) bool { return nameRe.MatchString(n) && !reserved[n] }
 
-// LoadTenants reads every <name>.toml in dir. Only an unreadable directory
-// is an error; a broken file sets that tenant's Err. A file whose name is
-// not a tenant name has no page: it is not read and comes back only in
-// badNames (the file names, untrusted: print them escaped, never log them).
-// The quarter rule counts it as a tenant (the stricter choice).
-func LoadTenants(dir string, m *Main) (ts []Tenant, badNames []string, err error) {
+// CheckTenantFile checks the bytes of a tenant file as core would load
+// them; tenants is the number of tenants, for the quarter rule.
+func CheckTenantFile(b []byte, m *Main, tenants int) (Settings, error) {
+	s := m.Defaults.ForTenant()
+	if len(b) > maxFile {
+		return s, fmt.Errorf("larger than %d bytes", maxFile)
+	}
+	if err := decode(b, &s); err != nil {
+		return s, err
+	}
+	return s, s.check(m, tenants)
+}
+
+// LoadTenantFile reads and checks the tenant file at path: a regular file,
+// not a symlink, at most 64 KB.
+func LoadTenantFile(path string, m *Main, tenants int) (Settings, error) {
+	b, err := readFile(path)
+	if err != nil {
+		return m.Defaults.ForTenant(), err
+	}
+	return CheckTenantFile(b, m, tenants)
+}
+
+// LoadTenants reads the tenant file in dir of each tenant of the list with
+// status active or deleting (design 3.17). Only an unreadable directory is
+// an error; a missing or broken file sets that tenant's Err. The quarter
+// rule counts every tenant of the list and every other file (the stricter
+// choice).
+func LoadTenants(dir string, list *TenantList, m *Main) (*TenantSet, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("tenant files: %w", err)
+		return nil, fmt.Errorf("tenant files: %w", err)
 	}
-	var names []string
+	set := &TenantSet{}
 	for _, e := range entries {
-		if n, ok := strings.CutSuffix(e.Name(), ".toml"); ok {
-			names = append(names, n)
+		n, ok := strings.CutSuffix(e.Name(), ".toml")
+		switch {
+		case !ok:
+		case !ValidTenantName(n):
+			set.BadNames = append(set.BadNames, e.Name())
+		case list.Entry(n) == nil:
+			set.Unlisted = append(set.Unlisted, e.Name())
 		}
 	}
-	ts = make([]Tenant, 0, len(names))
-	for _, n := range names {
-		if !ValidTenantName(n) {
-			badNames = append(badNames, n+".toml")
+	count := len(list.Tenants) + len(set.Unlisted) + len(set.BadNames)
+	for _, e := range list.Tenants {
+		if e.Status == StatusAdding {
+			set.Adding = append(set.Adding, e.Name)
 			continue
 		}
-		t := Tenant{Name: n, Settings: m.Defaults.ForTenant()}
-		switch b, err := readFile(filepath.Join(dir, n+".toml")); {
-		case err != nil:
-			t.Err = err
-		default:
-			if err := decode(b, &t.Settings); err != nil {
-				t.Err = err
-			} else if err := t.Settings.check(m, len(names)); err != nil {
-				t.Err = err
-			}
+		t := Tenant{Name: e.Name, Entry: e, Settings: m.Defaults.ForTenant()}
+		t.Settings, t.Err = LoadTenantFile(filepath.Join(dir, e.Name+".toml"), m, count)
+		if t.Err == nil && e.Status == StatusDeleting {
+			t.Err = errors.New("being deleted")
 		}
-		ts = append(ts, t)
+		set.Tenants = append(set.Tenants, t)
 	}
-	return ts, badNames, nil
+	sort.Slice(set.Tenants, func(i, j int) bool { return set.Tenants[i].Name < set.Tenants[j].Name })
+	return set, nil
 }

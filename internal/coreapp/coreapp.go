@@ -83,7 +83,7 @@ type App struct {
 	Refresh  time.Duration     // slot refresh (design 3.20)
 	Quota    int               // request files per tenant (core.state_quota)
 	Retain   booking.Retention // the operator's times; Events comes from each tenant's keep_events
-	Tenants  []*Tenant         // every tenant file, sorted by name
+	Tenants  []*Tenant         // the active and deleting tenants of the tenant list, sorted by name
 	Sync     Sync
 	Relay    booking.Mailer
 	DNS      mail.Resolver
@@ -97,6 +97,10 @@ type App struct {
 	// page, not in the summary (#101). Untrusted file names: Run logs only
 	// their count; anarchy check prints them escaped.
 	BadFiles []string
+	// Unlisted are the tenant files with a tenant name that is not in the
+	// tenant list, Adding the tenants whose tenant add has not finished:
+	// no page, not in the summary; Run logs only their counts.
+	Unlisted, Adding []string
 
 	intake *core.Intake
 	shared *shared
@@ -113,6 +117,12 @@ func (a *App) Run(ctx context.Context) (core.Report, error) {
 	}
 	if n := len(a.BadFiles); n > 0 {
 		fmt.Fprintf(a.Log, "anarchy core: tenant files with a bad name: %d, no page (see anarchy check)\n", n)
+	}
+	if n := len(a.Unlisted); n > 0 {
+		fmt.Fprintf(a.Log, "anarchy core: tenant files not in the tenant list: %d, no page (see anarchy check)\n", n)
+	}
+	if n := len(a.Adding); n > 0 {
+		fmt.Fprintf(a.Log, "anarchy core: tenants whose tenant add has not finished: %d, no page (see anarchy check)\n", n)
 	}
 	ok, err := core.CheckClock(a.StateDir, a.Now())
 	if err != nil {

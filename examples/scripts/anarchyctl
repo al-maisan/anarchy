@@ -14,6 +14,7 @@
 # list and the unit's ExecStart can, so no argument carries guest data.
 # stdin passes through (--pipe):
 #   printf '%s\n' "$addr" | anarchyctl nomail --remove -
+#   anarchyctl tenant set <name> < file
 # Usage: anarchyctl <subcommand> [args]
 set -eu
 
@@ -33,6 +34,17 @@ check | resume | migrate | cancel | tenant | nomail) ;;
 	exit 2
 	;;
 esac
+# tenant add, show and set write (or read) root-owned files: the root
+# helper anarchy-provision, as the transient unit anarchy-provision.service
+# with its own sandbox (drop-in anarchy-provision.service.d/sandbox.conf).
+if [ "$1" = tenant ]; then
+	case "${2:-}" in
+	add | show | set)
+		exec systemd-run --unit=anarchy-provision --service-type=exec --quiet --wait --pipe --collect \
+			--description="anarchy provision" -p RuntimeMaxSec=10min -- /usr/local/lib/anarchy/anarchy-provision "$@"
+		;;
+	esac
+fi
 # migrate alone may write its copies (guest data) to the copy place
 # (design 3.5); every other subcommand gets the shared sandbox as it is.
 case "$1" in

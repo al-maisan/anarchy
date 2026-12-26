@@ -65,10 +65,11 @@ end to end.
 Not built yet. The design describes all of these; do not rely on any of
 them:
 
-- The tenant commands (`tenant add`, `show`, `set`, `delete`, `export`,
-  `reset-password`, `reissue-service`; [#25], [#30]). Until then a
-  page is added by hand: see
-  [`examples/README.md`](examples/README.md#adding-a-page-by-hand).
+- The tenant commands `delete`, `export`, `reset-password` and
+  `reissue-service` ([#30]), and the Radicale account steps of
+  `tenant add` ([#26]): until then root makes the Radicale users and the
+  service password by hand, see
+  [`examples/README.md`](examples/README.md#adding-a-page).
 - The guard for a changed sender address, and `check` listing old sender
   addresses ([#35]). **Do not change the sender address (`smtp`
   `sender`) while future bookings exist**: calendar updates for those
@@ -115,7 +116,7 @@ served by a reverse proxy (Caddy in the example).
 Needs Go 1.27 (the toolchain is pinned in `go.mod`).
 
 ```sh
-make build && bin/anarchy version
+make build && bin/anarchy version   # also builds bin/anarchy-provision
 ```
 
 Run every check before each push (this is what CI runs):
@@ -145,7 +146,7 @@ The single targets:
 | `make repro` | two builds must be byte-identical |
 | `make secrets` | gitleaks over the git history |
 | `make examples` | the deployment examples |
-| `make radicale` | integration tests against a throwaway Radicale 3.5.3 with the shipped rights file. In CI, `CLI_SANDBOX=1` then installs the examples on the runner and runs `anarchyctl check` and `tenant pause` / `resume` as root under the full sandbox |
+| `make radicale` | integration tests against a throwaway Radicale 3.5.3 with the shipped rights file. In CI, `CLI_SANDBOX=1` then installs the examples on the runner and runs `anarchyctl tenant add` / `set` / `show`, `check` and `tenant pause` / `resume` as root under the full sandbox |
 
 Not part of `make ci`: `make go-version` (fails when a newer Go patch
 release of the pinned toolchain is out; `deps.yml` runs it every 6 hours), `make web`
@@ -176,7 +177,9 @@ Radicale rights file, and a table that says where each file goes.
   them from the example units, not by hand.
 - No subcommand except `version` runs as root. Root uses
   `anarchyctl <subcommand>` (in `examples/scripts/`), which runs it as the
-  `anarchy-core` user.
+  `anarchy-core` user. `anarchyctl tenant add`, `show` and `set` run the
+  root helper `anarchy-provision` instead, in its own sandbox: it is the only
+  writer of the tenant list and the tenant files.
 - `anarchyctl check` reads the whole configuration and tests each
   tenant's calendar access. Run it after every change.
 
@@ -188,11 +191,13 @@ default and range.
 | File | Example | What |
 |---|---|---|
 | `/etc/anarchy/anarchy.toml` | [`examples/anarchy.toml`](examples/anarchy.toml) | main config: public URL, Radicale, SMTP, limits, defaults for all tenants |
-| `/etc/anarchy/tenants/<name>.toml` | [`examples/tenant.example.toml`](examples/tenant.example.toml) | one booking page: names, time zone, weekly hours |
+| `/etc/anarchy/tenants.list` | none: `anarchyctl tenant add` writes it | the pages, their Radicale users and the deleted names; not to be edited |
+| `/etc/anarchy/tenants/<name>.toml` | [`examples/tenant.example.toml`](examples/tenant.example.toml) | one booking page: names, time zone, weekly hours; written with `anarchyctl tenant set <name> < file` |
 | `/etc/anarchy/credentials/` | [`examples/README.md`](examples/README.md) | keys and passwords, one file each |
 
-- The file name is the page name: 3 to 30 characters of `a-z`, `0-9` and
-  `-`, and not `api` (that path belongs to the proxy).
+- The file name is the page name, which `tenant add` makes: the first name,
+  a hyphen and 6 random characters. Only a page in the tenant list has a
+  page; a tenant file not in it has none, and `anarchyctl check` names it.
 - An unknown key or a value out of range is refused. A broken main config
   stops core; a broken tenant file only switches that page off.
 - `trusted_proxy` and `client_ip_header` are reserved for per-IP limits,
@@ -258,7 +263,6 @@ Contributions: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 Copyright (C) 2026 Muharem Hrnjadovic
 
-[#25]: https://github.com/al-maisan/anarchy/issues/25
 [#26]: https://github.com/al-maisan/anarchy/issues/26
 [#27]: https://github.com/al-maisan/anarchy/issues/27
 [#28]: https://github.com/al-maisan/anarchy/issues/28

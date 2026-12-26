@@ -141,6 +141,7 @@ func TestCancelCommandRefused(t *testing.T) {
 	tf, _ := os.ReadFile(filepath.Join(etc, "tenants", "anna-k7q2x9.toml"))
 	os.WriteFile(filepath.Join(etc, "tenants", "ben-p3m8w2.toml"), tf, 0o600)
 	const ben = "ben-p3m8w2"
+	listTenants(t, etc, "anna-k7q2x9", ben)
 	os.WriteFile(filepath.Join(creds, "radicale_svc_"+ben), []byte("s\n"), 0o600)
 	if _, err := core.OpenStore(state, "ben-p3m8w2"); err != nil {
 		t.Fatal(err)

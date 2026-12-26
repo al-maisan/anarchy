@@ -49,6 +49,7 @@ func coreEnv(t *testing.T) (etc, creds, state string) {
 		t.Fatal(err)
 	}
 	write(filepath.Join(etc, "tenants", "anna-k7q2x9.toml"), string(tenant))
+	listTenants(t, etc, "anna-k7q2x9")
 	key := strings.Repeat("k", 32)
 	for n, v := range map[string]string{"master_1": key, "nomail.key": key, "sync.key": key, "smtp.user": "u\n",
 		"smtp.password": "p\n", "radicale_svc_anna-k7q2x9": "s\n"} {
@@ -60,6 +61,28 @@ func coreEnv(t *testing.T) (etc, creds, state string) {
 	t.Setenv("STATE_DIRECTORY", state)
 	t.Setenv("CREDENTIALS_DIRECTORY", creds)
 	return etc, creds, state
+}
+
+// listTenants writes the tenant list of etc: active tenants with managed
+// accounts.
+func listTenants(t *testing.T, etc string, names ...string) {
+	t.Helper()
+	l := &config.TenantList{V: 1}
+	for _, n := range names {
+		l.Tenants = append(l.Tenants, config.ListEntry{Name: n, Status: config.StatusActive, RadicaleUser: n, AccountManaged: true, BusyCollection: n + "/calendar"})
+	}
+	writeList(t, etc, l)
+}
+
+func writeList(t *testing.T, etc string, l *config.TenantList) {
+	t.Helper()
+	b, err := l.Marshal()
+	if err == nil {
+		err = os.WriteFile(filepath.Join(etc, "tenants.list"), b, 0o600)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 // A second run while the lock is held exits with success and does
@@ -250,10 +273,11 @@ func TestCoreTenant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts, bad, err := config.LoadTenants(filepath.Join(etc, "tenants"), m)
-	if err != nil || len(ts) != 1 || ts[0].Err != nil || len(bad) != 0 {
-		t.Fatalf("tenants %v %v %v", ts, bad, err)
+	set, err := config.LoadTenants(filepath.Join(etc, "tenants"), listOne("anna-k7q2x9"), m)
+	if err != nil || len(set.Tenants) != 1 || set.Tenants[0].Err != nil || len(set.BadNames)+len(set.Unlisted)+len(set.Adding) != 0 {
+		t.Fatalf("tenants %+v %v", set, err)
 	}
+	ts := set.Tenants
 	good := coreTenant(m, cr, ts[0])
 	if good.Err != nil || good.Book.Busy != "anna-k7q2x9/calendar" || good.Book.Bookings != "anna-k7q2x9/bookings" ||
 		good.Book.Epoch != 1 || good.Book.Sender != "booking@example.org" || good.Book.Params.Loc.String() != "Europe/Berlin" {
@@ -263,6 +287,17 @@ func TestCoreTenant(t *testing.T) {
 		SharePercent: s.BookingSharePercent, PerDay: s.BookingsPerDay, PerWeek: s.BookingsPerWeek}) || good.Book.Caps.PerWeek == 0 {
 		t.Errorf("caps %+v", good.Book.Caps)
 	}
+	// An existing Radicale user (design 3.17): its password, its busy
+	// calendar, its bookings; the tenant name is only the page.
+	ex := ts[0]
+	ex.Entry = config.ListEntry{Name: ex.Name, Status: config.StatusActive, RadicaleUser: "operator_1", BusyCollection: "operator_1/Work"}
+	if e := coreTenant(m, cr, ex); e.Err == nil || !strings.Contains(e.Err.Error(), "no service password") {
+		t.Errorf("existing user took the tenant name's password: %v", e.Err)
+	}
+	cr.Service["operator_1"] = "s"
+	if e := coreTenant(m, cr, ex); e.Err != nil || e.Book.Busy != "operator_1/Work" || e.Book.Bookings != "operator_1/bookings" || e.Book.Name != "anna-k7q2x9" {
+		t.Errorf("existing user: %v %+v", e.Err, e.Book)
+	}
 	delete(cr.Service, "anna-k7q2x9")
 	if bad := coreTenant(m, cr, ts[0]); bad.Err == nil || !strings.Contains(bad.Err.Error(), "no service password") {
 		t.Errorf("no service password: %v", bad.Err)
@@ -271,6 +306,10 @@ func TestCoreTenant(t *testing.T) {
 	if bad := coreTenant(m, cr, ts[0]); bad.Err == nil || bad.Cal != nil {
 		t.Error("a broken tenant file got a calendar")
 	}
+}
+
+func listOne(n string) *config.TenantList {
+	return &config.TenantList{V: 1, Tenants: []config.ListEntry{{Name: n, Status: config.StatusActive, RadicaleUser: n, AccountManaged: true, BusyCollection: n + "/calendar"}}}
 }
 
 // A tenant file with a bad name next to a good tenant (#101): the summary

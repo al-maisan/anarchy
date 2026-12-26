@@ -113,5 +113,51 @@ ReadWritePaths=/var/lib/anarchy-migrate
 	fi
 done
 
+# tenant add, show and set go to the root helper's unit, arguments
+# unchanged; tenant pause and resume (and anything else) to the CLI's.
+for verb in add show set; do
+	: >"$log"
+	code=0
+	# shellcheck disable=SC2016 # the literal $(...) must reach the unit unexpanded
+	PATH="$tmp/bin:$PATH" STUB_UID=0 STUB_LOG=$log "$ctl" tenant "$verb" 'a b' '$(touch x)' || code=$?
+	# shellcheck disable=SC2016 # literal
+	want="--unit=anarchy-provision
+--service-type=exec
+--quiet
+--wait
+--pipe
+--collect
+--description=anarchy provision
+-p
+RuntimeMaxSec=10min
+--
+/usr/local/lib/anarchy/anarchy-provision
+tenant
+$verb
+a b
+\$(touch x)"
+	if [ "$code" != 7 ] || [ "$(cat "$log")" != "$want" ] || [ -e x ] || [ -e "$tmp/x" ]; then
+		echo "anarchyctl_test: FAIL tenant $verb: exit $code, argv:" >&2
+		cat "$log" >&2
+		fails=$((fails + 1))
+	fi
+done
+for verb in pause resume Add "add " add2 ""; do
+	: >"$log"
+	PATH="$tmp/bin:$PATH" STUB_UID=0 STUB_LOG=$log "$ctl" tenant "$verb" x || true
+	if ! grep -qx -- '--unit=anarchy-cli' "$log" || grep -q 'anarchy-provision' "$log"; then
+		echo "anarchyctl_test: FAIL tenant '$verb' did not go to anarchy-cli" >&2
+		fails=$((fails + 1))
+	fi
+done
+: >"$log"
+PATH="$tmp/bin:$PATH" STUB_UID=0 STUB_LOG=$log "$ctl" tenant || true
+if ! grep -qx -- '--unit=anarchy-cli' "$log"; then
+	echo "anarchyctl_test: FAIL tenant without a verb did not go to anarchy-cli" >&2
+	fails=$((fails + 1))
+fi
+refused 2 "run as root" 1000 tenant add x
+refused 2 "run as root" 1000 tenant set x
+
 [ "$fails" -eq 0 ] || exit 1
 echo "anarchyctl_test: ok"

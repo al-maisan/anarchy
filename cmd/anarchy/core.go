@@ -132,14 +132,19 @@ func loadCore(state, credDir string) (*coreapp.App, error) {
 	if err != nil {
 		return nil, err
 	}
-	ts, bad, err := config.LoadTenants(filepath.Join(etcDir, "tenants"), m)
+	list, err := config.LoadTenantList(filepath.Join(etcDir, "tenants.list"))
 	if err != nil {
 		return nil, err
 	}
-	// The summary could never be pushed: no page and no mail would work. Bad
-	// file names count too (stricter), though they are not in the summary.
-	if len(ts)+len(bad) > syncapi.MaxTenants {
-		return nil, fmt.Errorf("tenant files: %d, at most %d", len(ts)+len(bad), syncapi.MaxTenants)
+	set, err := config.LoadTenants(filepath.Join(etcDir, "tenants"), list, m)
+	if err != nil {
+		return nil, err
+	}
+	// The summary could never be pushed: no page and no mail would work.
+	// Tenants being added and files without a page count too (stricter),
+	// though they are not in the summary.
+	if n := len(set.Tenants) + len(set.Adding) + len(set.Unlisted) + len(set.BadNames); n > syncapi.MaxTenants {
+		return nil, fmt.Errorf("tenants and tenant files: %d, at most %d", n, syncapi.MaxTenants)
 	}
 	nm, err := keys.NewNoMail(cr.NoMail)
 	if err != nil {
@@ -164,11 +169,13 @@ func loadCore(state, credDir string) (*coreapp.App, error) {
 		NoMail:   nm,
 		Now:      time.Now,
 		NewID:    keys.NewRequestID,
-		BadFiles: bad,
+		BadFiles: set.BadNames,
+		Unlisted: set.Unlisted,
+		Adding:   set.Adding,
 		Limits: coreapp.Limits{ConfirmDay: m.Mail.ConfirmDay, TotalDay: m.Mail.TotalDay, AddressDay: m.Mail.ConfirmsPerAddressDay,
 			UnreadConfirmDay: m.Defaults.ConfirmMailsDay, UnreadTotalDay: m.Defaults.MailsDay},
 	}
-	for _, t := range ts {
+	for _, t := range set.Tenants {
 		app.Tenants = append(app.Tenants, coreTenant(m, cr, t))
 	}
 	coreapp.Sorted(app.Tenants)
@@ -176,8 +183,9 @@ func loadCore(state, credDir string) (*coreapp.App, error) {
 }
 
 // coreTenant builds one tenant; what does not fit sets Err (page off).
-// The Radicale user is the tenant name, its service user svc_<name>, the
-// collections <name>/calendar and <name>/bookings (design 3.17).
+// Its Radicale user comes from the tenant list (design 3.17): the service
+// user is svc_<user>, the collections are the busy calendar of the list and
+// <user>/bookings.
 func coreTenant(m *config.Main, cr *config.Credentials, ct config.Tenant) *coreapp.Tenant {
 	t := &coreapp.Tenant{Name: ct.Name, Err: ct.Err, Settings: ct.Settings}
 	if t.Err != nil {
@@ -194,12 +202,13 @@ func coreTenant(m *config.Main, cr *config.Credentials, ct config.Tenant) *corea
 		t.Err = err
 		return t
 	}
-	pass, ok := cr.Service[ct.Name]
+	user := ct.Entry.RadicaleUser
+	pass, ok := cr.Service[user]
 	if !ok {
 		t.Err = errors.New("no service password")
 		return t
 	}
-	cal, err := caldav.NewClient(m.Radicale.URL, "svc_"+ct.Name, pass)
+	cal, err := caldav.NewClient(m.Radicale.URL, "svc_"+user, pass)
 	if err != nil {
 		t.Err = err
 		return t
@@ -207,7 +216,7 @@ func coreTenant(m *config.Main, cr *config.Credentials, ct config.Tenant) *corea
 	t.Cal = cal
 	t.Book = booking.Tenant{
 		Name: ct.Name, Title: s.Title, DisplayName: s.DisplayName, Sender: m.SMTP.Sender,
-		Busy: ct.Name + "/calendar", Bookings: ct.Name + "/bookings",
+		Busy: ct.Entry.BusyCollection, Bookings: user + "/bookings",
 		Params: slots.Params{Loc: loc, Days: days, Slot: s.SlotLength.D(), Buffer: s.Buffer.D(),
 			MinNotice: s.MinNotice.D(), Horizon: s.Horizon.D()},
 		ConfirmLifetime: m.Core.ConfirmLink.D(),

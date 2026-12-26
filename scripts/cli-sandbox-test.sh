@@ -6,7 +6,11 @@
 # shared drop-in, anarchyctl, a config and credentials for one synthetic
 # tenant) and runs `anarchyctl check` as root against the Radicale of
 # scripts/radicale-test.sh, which calls this with ANARCHY_RADICALE_URL and
-# ANARCHY_RADICALE_PASSWORD set. Checks: check passes and leaves nothing in
+# ANARCHY_RADICALE_PASSWORD set. Checks: tenant add (as an existing
+# Radicale user), set and show run as the root helper in its sandbox, the
+# files are root's with group anarchy-core, an unknown svc_ line and an
+# out-of-range value are refused and write nothing, and core can write
+# neither the tenant list nor a tenant file; check passes and leaves nothing in
 # the bookings collection; tenant pause and resume set and clear the
 # manual pause; migrate upgrades request files as v0.1.0 and v0.2.0 wrote
 # them, its copies only in the copy place (design 3.5, #133); nothing in
@@ -30,11 +34,11 @@ fail() {
 for p in /etc/anarchy /etc/nftables-anarchy.nft; do
 	[ ! -e "$p" ] || fail "$p exists"
 done
-[ -x bin/anarchy ] || fail "bin/anarchy is missing (make build)"
+[ -x bin/anarchy ] && [ -x bin/anarchy-provision ] || fail "bin/anarchy or bin/anarchy-provision is missing (make build)"
 url=${ANARCHY_RADICALE_URL:?} pw=${ANARCHY_RADICALE_PASSWORD:?}
 port=$(printf '%s\n' "$url" | sed -n 's|^http://127\.0\.0\.1:\([0-9][0-9]*\)$|\1|p')
 [ -n "$port" ] || fail "want ANARCHY_RADICALE_URL=http://127.0.0.1:<port>"
-tenant=erik-q8w3e5 # synthetic; shares no collection with the Go tests
+tenant=erik-q8w3e5 # the Radicale user; synthetic, shares no collection with the Go tests
 svc=svc_$tenant
 ex=examples
 
@@ -68,6 +72,7 @@ sudo systemd-tmpfiles --create "$ex/tmpfiles.d/anarchy.conf"
 sudo install -m 0755 bin/anarchy /usr/local/bin/anarchy
 sudo install -m 0755 "$ex/scripts/anarchyctl" /usr/local/sbin/anarchyctl
 sudo install -D -m 0755 "$ex/scripts/anarchy-check-rules" /usr/local/lib/anarchy/anarchy-check-rules
+sudo install -m 0755 bin/anarchy-provision /usr/local/lib/anarchy/anarchy-provision
 sed "s/^define caldav_port = 5232\$/define caldav_port = $port/" "$ex/nft/anarchy.nft" | put 0644 root:root /etc/nftables-anarchy.nft
 grep -q "^define caldav_port = $port\$" /etc/nftables-anarchy.nft || fail "nft: the Radicale port was not set"
 # As on a host: nftables.service loads the table (the drop-in wants it).
@@ -80,12 +85,12 @@ sudo install -D -m 0644 "$ex/systemd/anarchy-core.service" /etc/systemd/system/a
 sudo install -D -m 0644 "$ex/systemd/anarchy-core.service.d/shared.conf" /etc/systemd/system/anarchy-core.service.d/shared.conf
 sudo mkdir -p /etc/systemd/system/anarchy-cli.service.d
 sudo ln -s ../anarchy-core.service.d/shared.conf /etc/systemd/system/anarchy-cli.service.d/shared.conf
+sudo install -D -m 0644 "$ex/systemd/anarchy-provision.service.d/sandbox.conf" /etc/systemd/system/anarchy-provision.service.d/sandbox.conf
 sudo systemctl daemon-reload
 
 sed -e "s|^url = \"http://127.0.0.1:5232\"|url = \"$url\"|" -e 's|^# source_url = |source_url = |' "$ex/anarchy.toml" |
 	put 0640 root:anarchy-core /etc/anarchy/anarchy.toml
 sudo grep -q "^url = \"$url\"" /etc/anarchy/anarchy.toml || fail "config: the Radicale URL was not set"
-put 0640 root:anarchy-core "/etc/anarchy/tenants/$tenant.toml" <"$ex/tenant.example.toml"
 key /etc/anarchy/credentials/master/1
 key /etc/anarchy/credentials/nomail.key
 key /etc/anarchy/credentials/sync.key
@@ -93,11 +98,57 @@ echo user | put 0600 root:root /etc/anarchy/credentials/smtp.user
 head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' | put 0600 root:root /etc/anarchy/credentials/smtp.password
 printf '%s\n' "$pw" | put 0600 root:root "/etc/anarchy/credentials/radicale/$svc"
 
+# The tenant, as root through anarchyctl and the root helper (#25). The
+# users file (the helper only reads it) first holds an svc_ line of no
+# tenant: add is refused with that rule and writes nothing. Radicale's
+# test users file is elsewhere; this one only has to name the users.
+sudo install -d -m 0755 /etc/radicale
+printf '%s:x\nsvc_ghost:x\n' "$tenant" | put 0640 root:root /etc/radicale/users
+code=0
+err=$(sudo /usr/local/sbin/anarchyctl tenant add erik --existing-user "$tenant" 2>&1) || code=$?
+expect 1 'login "svc_ghost" starts with svc_ but is not the service user of a tenant' "tenant add with an unknown svc_ line"
+! sudo test -e /etc/anarchy/tenants.list || fail "a refused tenant add wrote the tenant list"
+[ -z "$(sudo find /etc/anarchy/tenants -type f)" ] || fail "a refused tenant add wrote a tenant file"
+printf '%s:x\n' "$tenant" | put 0640 root:root /etc/radicale/users
+log=$(sudo /usr/local/sbin/anarchyctl tenant add erik --existing-user "$tenant" 2>&1) || fail "tenant add: $log"
+name=$(printf '%s\n' "$log" | sed -n 's/^anarchy-provision: tenant \(erik-[a-z0-9]\{6\}\) added; .*/\1/p')
+[ -n "$name" ] || fail "tenant add printed no name: $log"
+for f in /etc/anarchy/tenants.list "/etc/anarchy/tenants/$name.toml"; do
+	[ "$(sudo stat -c '%U:%G %a' "$f")" = "root:anarchy-core 640" ] || fail "$f: $(sudo stat -c '%U:%G %a' "$f")"
+done
+printf '%s:x\n%s:x\n' "$tenant" "$svc" | put 0640 root:root /etc/radicale/users
+# shellcheck disable=SC2024 # the example is the runner's; sudo passes stdin on
+log=$(sudo /usr/local/sbin/anarchyctl tenant set "$name" <"$ex/tenant.example.toml" 2>&1) || fail "tenant set: $log"
+printf '%s\n' "$log" | grep -qF "tenant $name: settings written" || fail "tenant set: $log"
+sudo cmp -s "$ex/tenant.example.toml" "/etc/anarchy/tenants/$name.toml" || fail "tenant set: the file is not what was given"
+code=0
+err=$({ echo 'slot_length = "7m"' && cat "$ex/tenant.example.toml"; } | sudo /usr/local/sbin/anarchyctl tenant set "$name" 2>&1) || code=$?
+expect 1 'slot_length: 7m0s is outside' "tenant set with an out-of-range value"
+sudo cmp -s "$ex/tenant.example.toml" "/etc/anarchy/tenants/$name.toml" || fail "a refused tenant set changed the file"
+log=$(sudo /usr/local/sbin/anarchyctl tenant show "$name" 2>&1) || fail "tenant show: $log"
+printf '%s\n' "$log" | grep -qx '  status: active' || fail "tenant show: $log"
+printf '%s\n' "$log" | grep -qx "  Radicale user: $tenant, existing (account_managed: no)" || fail "tenant show: $log"
+printf '%s\n' "$log" | grep -qx '  settings: ok' || fail "tenant show: $log"
+# Core cannot write the tenant list or a tenant file: not in its sandbox
+# (the CLI unit has core's drop-in), and not as its user outside it.
+sums=$(sudo sha256sum /etc/anarchy/tenants.list "/etc/anarchy/tenants/$name.toml")
+# shellcheck disable=SC2016 # $f is the inner shell's
+try='for f in /etc/anarchy/tenants.list /etc/anarchy/tenants/'"$name"'.toml /etc/anarchy/tenants/new-a1b2c3.toml; do
+	if (echo x >>"$f") 2>/dev/null; then echo "wrote $f"; fi
+done
+if mv /etc/anarchy/tenants.list /etc/anarchy/tenants.old 2>/dev/null; then echo "moved the list"; fi'
+out1=$(sudo systemd-run --unit=anarchy-cli --service-type=exec --quiet --wait --pipe --collect -- /bin/sh -c "$try" 2>&1) || fail "the sandboxed write test did not run: $out1"
+out2=$(sudo -u anarchy-core /bin/sh -c "$try" 2>&1) || fail "the write test as anarchy-core did not run: $out2"
+[ -z "$out1$out2" ] || fail "core wrote: $out1 $out2"
+[ "$sums" = "$(sudo sha256sum /etc/anarchy/tenants.list "/etc/anarchy/tenants/$name.toml")" ] || fail "a tenant file changed"
+! sudo test -e /etc/anarchy/tenants/new-a1b2c3.toml || fail "core made a tenant file"
+echo "cli-sandbox-test: tenant add, set and show under the helper's sandbox; core cannot write them"
+
 # check, as root through anarchyctl: twice (the second run finds the first
 # one's state); the bookings collection holds nothing afterwards.
 for i in 1 2; do
 	log=$(sudo /usr/local/sbin/anarchyctl check 2>&1) || fail "check run $i: $log"
-	printf '%s\n' "$log" | grep -qx "anarchy check: tenant $tenant: ok" || fail "check run $i: $log"
+	printf '%s\n' "$log" | grep -qx "anarchy check: tenant $name: ok" || fail "check run $i: $log"
 	printf '%s\n' "$log" | grep -qx 'anarchy check: ok (1 tenants)' || fail "check run $i: $log"
 done
 echo "cli-sandbox-test: check passed twice under the sandbox"
@@ -107,19 +158,19 @@ n=$(grep -o '<[A-Za-z]*:*response>' "$out" | wc -l)
 
 # tenant pause and resume, as root through anarchyctl: core.json is
 # anarchy-core's (checked below) and holds the manual pause until resume.
-cj=/var/lib/anarchy/tenants/$tenant/core.json
-log=$(sudo /usr/local/sbin/anarchyctl tenant pause "$tenant" 2>&1) || fail "tenant pause: $log"
-printf '%s\n' "$log" | grep -qF "tenant $tenant: paused (manual)" || fail "tenant pause: $log"
+cj=/var/lib/anarchy/tenants/$name/core.json
+log=$(sudo /usr/local/sbin/anarchyctl tenant pause "$name" 2>&1) || fail "tenant pause: $log"
+printf '%s\n' "$log" | grep -qF "tenant $name: paused (manual)" || fail "tenant pause: $log"
 sudo grep -qF '"manual":true' "$cj" || fail "tenant pause: core.json holds no manual pause"
-log=$(sudo /usr/local/sbin/anarchyctl tenant resume "$tenant" 2>&1) || fail "tenant resume: $log"
-printf '%s\n' "$log" | grep -qF "tenant $tenant: manual pause cleared" || fail "tenant resume: $log"
+log=$(sudo /usr/local/sbin/anarchyctl tenant resume "$name" 2>&1) || fail "tenant resume: $log"
+printf '%s\n' "$log" | grep -qF "tenant $name: manual pause cleared" || fail "tenant resume: $log"
 if sudo grep -qF '"manual"' "$cj"; then fail "tenant resume: core.json still holds the pause"; fi
 
 # migrate, as root through anarchyctl, on request files the v0.1.0 and
 # v0.2.0 builds wrote (state version 1): a copy directory outside the copy
 # place is refused with its rule and nothing changes; in it, every file is
 # upgraded and its copy holds the old bytes; a second run finds them current.
-req=/var/lib/anarchy/tenants/$tenant/requests
+req=/var/lib/anarchy/tenants/$name/requests
 sudo install -d -m 0700 -o anarchy-core -g anarchy-core "$req"
 fix=internal/booking/testdata/state-v1
 nfix=$(find "$fix" -name '*.json' | wc -l)
@@ -157,7 +208,7 @@ printf '%s\n' "$log" | grep -qF "5 of 5 request files upgraded to state version 
 [ "$(at 2)" -eq 5 ] || fail "migrate: not every request file is at version 2"
 for f in "$fix"/*.json; do
 	id=$(sed -n 's/^{"state_version":1,"id":"\([0-9a-f-]\{36\}\)".*/\1/p' "$f")
-	sudo cmp -s "$f" "/var/lib/anarchy-migrate/m1/$tenant/$id.json" || fail "migrate: the copy of $id is not the old file"
+	sudo cmp -s "$f" "/var/lib/anarchy-migrate/m1/$name/$id.json" || fail "migrate: the copy of $id is not the old file"
 done
 [ -z "$(sudo find /var/lib/anarchy-migrate ! -user anarchy-core)" ] || fail "a copy is not anarchy-core's"
 [ "$(sudo stat -c %a /var/lib/anarchy-migrate)" = 700 ] || fail "the copy place is not 0700"

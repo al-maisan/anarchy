@@ -492,40 +492,92 @@ func TestReservedPaths(t *testing.T) {
 	}
 }
 
+// listOf is a tenant list of active tenants with managed accounts.
+func listOf(names ...string) *TenantList {
+	l := &TenantList{V: 1}
+	for _, n := range names {
+		l.Tenants = append(l.Tenants, ListEntry{Name: n, Status: StatusActive, RadicaleUser: n, AccountManaged: true, BusyCollection: n + "/calendar"})
+	}
+	return l
+}
+
 func TestLoadTenants(t *testing.T) {
 	m, _ := ParseMain([]byte(baseMain))
 	dir := t.TempDir()
 	write := func(n, s string) { os.WriteFile(filepath.Join(dir, n), []byte(s), 0o644) }
 	write("anna-k7q2x9.toml", baseTenant)
 	write("bob-a1b2c3.toml", edit(baseTenant, `=>slot_length = "5m"`))
+	write("del-d4e5f6.toml", baseTenant)
+	write("add-g7h8i9.toml", "not toml at all [")
+	write("lost-j1k2l3.toml", baseTenant) // a tenant name, not in the list
 	// A bad file name is not a tenant (#101), even with good content.
 	for _, n := range []string{"Bad_Name", "Bad", "", "ab", strings.Repeat("a", 31), "a\x1b[31mb", "ann\u0430-k7q2x9", "api"} {
 		write(n+".toml", baseTenant)
 	}
 	write("notes.txt", "ignored")
 	os.Symlink(filepath.Join(dir, "anna-k7q2x9.toml"), filepath.Join(dir, "link-abc123.toml"))
-	ts, bad, err := LoadTenants(dir, m)
+	list := listOf("anna-k7q2x9", "bob-a1b2c3", "link-abc123", "none-m4n5o6", "del-d4e5f6", "add-g7h8i9")
+	list.Entry("del-d4e5f6").Status = StatusDeleting
+	list.Entry("add-g7h8i9").Status = StatusAdding
+	set, err := LoadTenants(dir, list, m)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{".toml", "Bad.toml", "Bad_Name.toml", "a\x1b[31mb.toml", strings.Repeat("a", 31) + ".toml", "ab.toml", "ann\u0430-k7q2x9.toml", "api.toml"}; !slices.Equal(bad, want) {
-		t.Errorf("bad names %q, want %q", bad, want)
+	if want := []string{".toml", "Bad.toml", "Bad_Name.toml", "a\x1b[31mb.toml", strings.Repeat("a", 31) + ".toml", "ab.toml", "ann\u0430-k7q2x9.toml", "api.toml"}; !slices.Equal(set.BadNames, want) {
+		t.Errorf("bad names %q, want %q", set.BadNames, want)
 	}
-	got := map[string]bool{}
-	for _, tn := range ts {
-		got[tn.Name] = tn.Err == nil
+	if !slices.Equal(set.Unlisted, []string{"lost-j1k2l3.toml"}) || !slices.Equal(set.Adding, []string{"add-g7h8i9"}) {
+		t.Errorf("unlisted %q, adding %q", set.Unlisted, set.Adding)
 	}
-	want := map[string]bool{"anna-k7q2x9": true, "bob-a1b2c3": false, "link-abc123": false}
+	got := map[string]string{}
+	for _, tn := range set.Tenants {
+		got[tn.Name] = fmt.Sprint(tn.Err)
+		if tn.Entry != *list.Entry(tn.Name) {
+			t.Errorf("%s: entry %+v", tn.Name, tn.Entry)
+		}
+	}
+	want := map[string]string{"anna-k7q2x9": "<nil>", "bob-a1b2c3": "slot_length", "link-abc123": "symbolic links",
+		"none-m4n5o6": "no such file", "del-d4e5f6": "being deleted"}
 	if len(got) != len(want) {
 		t.Fatalf("got %v", got)
 	}
-	for n, ok := range want {
-		if got[n] != ok {
-			t.Errorf("%s: ok=%v, want %v", n, got[n], ok)
+	for n, w := range want {
+		if !strings.Contains(got[n], w) {
+			t.Errorf("%s: %s, want %s", n, got[n], w)
 		}
 	}
-	if _, _, err := LoadTenants(filepath.Join(dir, "none"), m); err == nil {
+	if _, err := LoadTenants(filepath.Join(dir, "none"), list, m); err == nil {
 		t.Error("missing directory: no error")
+	}
+}
+
+// The quarter rule counts every tenant of the list and every other file.
+func TestLoadTenantsQuarterCount(t *testing.T) {
+	m, _ := ParseMain([]byte(baseMain))
+	dir := t.TempDir()
+	big := edit(baseTenant, `=>mails_day = 71`) // > 280/4
+	os.WriteFile(filepath.Join(dir, "anna-k7q2x9.toml"), []byte(big), 0o644)
+	for n, l := range map[int]*TenantList{
+		1: listOf("anna-k7q2x9"),
+		4: listOf("anna-k7q2x9", "b-111111", "c-222222", "d-333333"),
+	} {
+		if n == 4 {
+			l.Entry("d-333333").Status = StatusAdding
+		}
+		set, err := LoadTenants(dir, l, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e := set.Tenants[0].Err; (n == 4) != (e != nil && strings.Contains(e.Error(), "quarter")) {
+			t.Errorf("%d tenants: %v", n, e)
+		}
+	}
+	os.WriteFile(filepath.Join(dir, "x-1.toml"), nil, 0o644)
+	os.WriteFile(filepath.Join(dir, "Bad.toml"), nil, 0o644)
+	os.WriteFile(filepath.Join(dir, "lost-j1k2l3.toml"), nil, 0o644)
+	set, _ := LoadTenants(dir, listOf("anna-k7q2x9"), m) // 1 listed + 3 other files
+	if e := set.Tenants[0].Err; e == nil || !strings.Contains(e.Error(), "quarter") {
+		t.Errorf("unlisted and bad files not counted: %v", e)
 	}
 }
 
@@ -538,12 +590,12 @@ func TestTenantsShareNothing(t *testing.T) {
 	dir := t.TempDir()
 	os.WriteFile(filepath.Join(dir, "aaa-111111.toml"), []byte(edit(baseTenant, `=>move_notice = "1h"`)), 0o644)
 	os.WriteFile(filepath.Join(dir, "bbb-222222.toml"), []byte(baseTenant), 0o644)
-	ts, _, err := LoadTenants(dir, m)
+	set, err := LoadTenants(dir, listOf("aaa-111111", "bbb-222222"), m)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := map[string]time.Duration{}
-	for _, tn := range ts {
+	for _, tn := range set.Tenants {
 		if tn.Err != nil {
 			t.Fatalf("%s: %v", tn.Name, tn.Err)
 		}

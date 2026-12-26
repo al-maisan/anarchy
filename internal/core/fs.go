@@ -21,12 +21,23 @@ import (
 
 // writeAtomic writes data to dir/name durably: a temp file in the same
 // directory, fsync, rename, fsync of the directory (design 3.5).
-func writeAtomic(dir, name string, data []byte) error {
+func writeAtomic(dir, name string, data []byte) error { return WriteAtomic(dir, name, data, 0o600, -1) }
+
+// WriteAtomic writes dir/name durably as writeAtomic does, with the given
+// mode and group (gid -1 keeps the process's group); the temp file has
+// them before any byte is written. With gid -1 it makes no chown call:
+// core's sandbox denies @chown (design 3.12).
+func WriteAtomic(dir, name string, data []byte, mode os.FileMode, gid int) error {
 	tmp, err := os.CreateTemp(dir, "."+name+".tmp-*")
 	if err != nil {
 		return err
 	}
-	err = tmp.Chmod(0o600)
+	if gid >= 0 {
+		err = tmp.Chown(-1, gid)
+	}
+	if err == nil {
+		err = tmp.Chmod(mode)
+	}
 	if err == nil {
 		_, err = tmp.Write(data)
 	}

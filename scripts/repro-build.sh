@@ -24,10 +24,12 @@ for d in a b-other-path; do
 	git worktree add -q --detach "$tmp/$d" HEAD
 	(cd "$tmp/$d" && GOCACHE="$tmp/cache-$d" GOFLAGS=-modcacherw make -s build VERSION="$version" >/dev/null)
 done
-a=$(sha256sum <"$tmp/a/bin/anarchy" | cut -d' ' -f1)
-b=$(sha256sum <"$tmp/b-other-path/bin/anarchy" | cut -d' ' -f1)
-if [ "$a" != "$b" ]; then
-	printf 'repro-build: binaries differ: %s vs %s\n' "$a" "$b" >&2
-	exit 1
-fi
-printf 'repro-build: identical, sha256 %s\n' "$a"
+for bin in anarchy anarchy-provision; do
+	a=$(sha256sum <"$tmp/a/bin/$bin" | cut -d' ' -f1)
+	b=$(sha256sum <"$tmp/b-other-path/bin/$bin" | cut -d' ' -f1)
+	if [ "$a" != "$b" ]; then
+		printf 'repro-build: %s differs: %s vs %s\n' "$bin" "$a" "$b" >&2
+		exit 1
+	fi
+	printf 'repro-build: %s identical, sha256 %s\n' "$bin" "$a"
+done
