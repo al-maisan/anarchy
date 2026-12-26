@@ -144,7 +144,7 @@ The single targets:
 | `make radicale` | integration tests against a throwaway Radicale 3.5.3 with the shipped rights file. In CI, `CLI_SANDBOX=1` then installs the examples on the runner and runs `anarchyctl check` and `tenant pause` / `resume` as root under the full sandbox |
 
 Not part of `make ci`: `make go-version` (fails when a newer Go patch
-release of the pinned toolchain is out; CI runs it daily), `make web`
+release of the pinned toolchain is out; `deps.yml` runs it every 6 hours), `make web`
 (copies the web app to `bin/web/` for installing) and `make hooks`
 (maintainers, see [`CONTRIBUTING.md`](CONTRIBUTING.md)).
 
@@ -153,6 +153,13 @@ release of the pinned toolchain is out; CI runs it daily), `make web`
 GitHub turns off scheduled workflows in a public repo after 60 days
 without activity. Then the daily checks stop without a warning: turn the
 schedule back on in the Actions tab ("Enable workflow").
+
+`deps.yml` runs govulncheck every 6 hours and on pull requests, and
+`make go-version` every 6 hours. It sends a Telegram message when a
+scheduled check fails or Dependabot opens a pull request, plus an "OK"
+every Monday: no Monday message means the schedule is off. It needs the
+repository secrets `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`, as Actions
+and as Dependabot secrets.
 
 ## Run
 

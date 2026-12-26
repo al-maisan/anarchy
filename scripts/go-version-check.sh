@@ -3,7 +3,7 @@
 #
 # Fails when Go has a newer patch release of the minor pinned by the
 # `toolchain` line in go.mod, so the toolchain gets raised (design 7).
-# CI runs it daily.
+# deps.yml runs it every 6 hours.
 # Tests: GO_MOD=<file>, GO_DL_JSON=<file with go.dev/dl/?mode=json output>.
 set -eu
 cd "$(dirname "$0")/.."

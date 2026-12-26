@@ -9,9 +9,9 @@ on:
   push:
     branches: [main]
   pull_request:
-  # Daily, so a new advisory against the pinned toolchain, a newer Go patch
-  # release or a switched-off private vulnerability reporting fails CI
-  # without a push. GitHub turns scheduled workflows off after 60 days
+  # Daily, so a new advisory against the pinned toolchain or a switched-off
+  # private vulnerability reporting fails CI without a push (deps.yml checks
+  # for a newer Go patch release and sends the alerts). GitHub turns scheduled workflows off after 60 days
   # without activity in a public repo; see README (CI).
   schedule:
     - cron: "17 4 * * *"
@@ -51,10 +51,6 @@ jobs:
       - run: make licences
       - run: make vuln
       - run: make build && bin/anarchy version
-      # Daily only and last, so the checks above still run: a newer Go
-      # patch release is out, raise the toolchain line in go.mod.
-      - if: github.event_name == 'schedule'
-        run: make go-version
       - if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && steps.gocache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

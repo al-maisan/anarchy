@@ -1,0 +1,98 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Dependency checks with Telegram alerts (design 7): govulncheck and a newer
+# Go patch release of the go.mod toolchain, every 6 hours and on pull
+# requests; a Telegram message when a scheduled check fails, when Dependabot
+# opens a pull request, and an "OK" every Monday (no Monday message: the
+# schedule is off, see README, CI).
+#
+# Rules (design 7): hosted runners only, pinned runner image, no
+# pull_request_target, a token without permissions, actions pinned by commit
+# hash, no Go cache. The Telegram secrets reach only `notify` and
+# `pr-opened`; both run scripts/telegram-send.sh of main (`notify` only on
+# main; `pr-opened` fetches it from the pull request's base commit and uses
+# no action), never code of a pull request.
+name: deps
+
+on:
+  pull_request:
+  schedule:
+    - cron: "17 */6 * * *"
+    - cron: "41 7 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  vuln:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: make vuln
+
+  # Not on pull requests: a new Go patch release must not block an unrelated
+  # PR; the schedule reports it.
+  go-patch:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make go-version
+
+  notify:
+    needs: [vuln, go-patch]
+    if: >-
+      always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' &&
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') ||
+      github.event.schedule == '41 7 * * 1')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/telegram-send.sh
+          sparse-checkout-cone-mode: false
+      - env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          RESULTS: "vuln: ${{ needs.vuln.result }}, go-patch: ${{ needs.go-patch.result }}"
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$FAILED" = true ]; then
+            text="❌ $GITHUB_REPOSITORY: dependency checks failed ($RESULTS) $RUN"
+          else
+            text="✅ $GITHUB_REPOSITORY: weekly dependency checks OK $RUN"
+          fi
+          scripts/telegram-send.sh "$text"
+
+  # No action in this job: on pull_request GitHub runs the PR's version of
+  # this file, and a Dependabot PR may change an action pin here. The script
+  # comes from the base commit (main), fetched by its commit hash.
+  pr-opened:
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'opened' &&
+      github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          TITLE: ${{ github.event.pull_request.title }}
+          URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          curl -fsSL --max-time 20 -o "$RUNNER_TEMP/telegram-send.sh" "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$BASE/scripts/telegram-send.sh"
+          sh "$RUNNER_TEMP/telegram-send.sh" "🔄 $GITHUB_REPOSITORY: Dependabot PR: $TITLE $URL"

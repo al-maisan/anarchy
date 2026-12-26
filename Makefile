@@ -51,6 +51,7 @@ test-scripts:
 	scripts/pre-push_test.sh
 	scripts/anarchyctl_test.sh
 	scripts/gh-checked_test.sh
+	scripts/telegram-send_test.sh
 
 # Short fuzz runs of every Fuzz target (FUZZTIME each), found in the test
 # files, so a new target cannot be left out. CI runs them in SHARDS
