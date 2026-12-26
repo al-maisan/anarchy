@@ -93,7 +93,7 @@ var windowRe = regexp.MustCompile(`^([01][0-9]|2[0-3]):([0-5][0-9])-(([01][0-9]|
 // minutes parses "HH:MM" (also "24:00").
 func minutes(s string) int {
 	var h, m int
-	fmt.Sscanf(s, "%d:%d", &h, &m)
+	_, _ = fmt.Sscanf(s, "%d:%d", &h, &m) // the caller checked s with windowRe
 	return h*60 + m
 }
 
@@ -253,7 +253,7 @@ func (s *Settings) checkTexts(required bool) error {
 			continue
 		}
 		if err := fields.Text(t.v, textMax); err != nil {
-			return fmt.Errorf("%s: %v", t.name, err)
+			return fmt.Errorf("%s: %w", t.name, err)
 		}
 	}
 	for _, a := range []struct {
@@ -264,7 +264,7 @@ func (s *Settings) checkTexts(required bool) error {
 			continue
 		}
 		if err := fields.Address(a.v); err != nil {
-			return fmt.Errorf("%s: %v", a.name, err)
+			return fmt.Errorf("%s: %w", a.name, err)
 		}
 	}
 	if s.TimeZone == "" && !required {

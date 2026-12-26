@@ -86,7 +86,7 @@ func (n *NoMail) VerifyToken(t string) (string, bool) {
 		return "", false
 	}
 	h, m, _ := strings.Cut(t, ".")
-	got, _ := b64.Strict().DecodeString(m)
+	got, _ := b64.Strict().DecodeString(m) // NoMailTokenForm decoded it already
 	if !hmac.Equal(got, n.sum(purposeToken, h)) {
 		return "", false
 	}

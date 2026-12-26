@@ -109,7 +109,7 @@ func (in *Intake) Pull(ctx context.Context, src Source) (PullStats, error) {
 			}
 			e, perr := syncapi.ParseEntry(p.Bytes)
 			switch {
-			case perr != nil && strings.Contains(perr.Error(), "unknown entry format"):
+			case errors.Is(perr, syncapi.ErrUnknownFormat):
 				lines = append(lines, in.line("unknown_format", p.Hash))
 				st.Unusable++
 			case perr != nil:
@@ -178,8 +178,12 @@ func (in *Intake) count() (int, map[string]int, error) {
 // whose bytes do not match its hash or do not parse is damaged: it goes to
 // the unusable log and is removed. A copy of a tenant that left the set
 // goes there too (unknown_tenant) and is removed. A copy that cannot be read
-// (an I/O or permission error) is kept and only counted (alert): the entry
-// is already acknowledged, so deleting it would lose the request.
+// (an I/O or permission error) is kept and only counted: the entry is
+// already acknowledged, so deleting it would lose the request. A copy that
+// should go but cannot be removed is counted the same way and gets its
+// line in the unusable log when the removal works: no new line in every
+// run. Core prints the count ("incoming: N copies cannot be read or
+// removed"); there is no alert kind for it (design 3.14).
 func (in *Intake) Waiting() (map[string][]Pending, int, error) {
 	w, unreadable, err := in.read()
 	if err != nil {
@@ -191,8 +195,11 @@ func (in *Intake) Waiting() (map[string][]Pending, int, error) {
 			continue
 		}
 		for _, p := range ps {
+			if os.Remove(filepath.Join(in.dir, p.Hash+".json")) != nil {
+				unreadable++
+				continue
+			}
 			lines = append(lines, in.line("unknown_tenant", p.Hash))
-			os.Remove(filepath.Join(in.dir, p.Hash+".json"))
 		}
 		delete(w, t)
 	}
@@ -200,7 +207,8 @@ func (in *Intake) Waiting() (map[string][]Pending, int, error) {
 }
 
 // read lists incoming/: the readable copies by tenant (oldest first) and the
-// number of unreadable ones. Damaged copies are logged and removed here.
+// number of unreadable ones. Damaged copies are removed and logged here; one
+// that cannot be removed counts as unreadable.
 func (in *Intake) read() (map[string][]Pending, int, error) {
 	es, err := os.ReadDir(in.dir)
 	if err != nil {
@@ -231,8 +239,11 @@ func (in *Intake) read() (map[string][]Pending, int, error) {
 		}
 		en, perr := syncapi.ParseEntry(b)
 		if syncapi.Hash(b) != h || perr != nil {
+			if os.Remove(path) != nil {
+				unreadable++
+				continue
+			}
 			lines = append(lines, in.line("damaged_copy", h))
-			os.Remove(path)
 			continue
 		}
 		by[en.Tenant] = append(by[en.Tenant], item{Pending{h, en, info.ModTime()}, info.ModTime()})
@@ -286,7 +297,10 @@ func (in *Intake) loadDay() (*dayCount, error) {
 }
 
 func (in *Intake) saveDay(d *dayCount) error {
-	b, _ := json.Marshal(d)
+	b, err := json.Marshal(d)
+	if err != nil {
+		return err
+	}
 	return writeAtomic(in.stateDir, "intake-day.json", b)
 }
 
@@ -328,7 +342,10 @@ func (in *Intake) saveSeen(m map[string]int64) error {
 			m[x.h] = x.t
 		}
 	}
-	b, _ := json.Marshal(m)
+	b, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
 	return writeAtomic(in.stateDir, "seen.json", b)
 }
 

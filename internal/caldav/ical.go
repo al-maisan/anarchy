@@ -4,7 +4,6 @@ package caldav
 
 import (
 	"errors"
-	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -133,13 +132,13 @@ func when(p property) (t time.Time, date bool, err error) {
 func duration(v string) (time.Duration, error) {
 	m := durRe.FindStringSubmatch(v)
 	if m == nil || v == "P" || v == "PT" {
-		return 0, fmt.Errorf("ical: unsupported duration")
+		return 0, errors.New("ical: unsupported duration")
 	}
 	units := []time.Duration{7 * 24 * time.Hour, 24 * time.Hour, time.Hour, time.Minute, time.Second}
 	var d time.Duration
 	for i, u := range units {
 		if m[i+1] != "" {
-			n, _ := strconv.Atoi(m[i+1])
+			n, _ := strconv.Atoi(m[i+1]) // durRe: at most 6 digits
 			d += time.Duration(n) * u
 		}
 	}

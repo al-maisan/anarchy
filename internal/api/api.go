@@ -96,7 +96,7 @@ func reply(w http.ResponseWriter, code int, v any) {
 	h.Set("Content-Type", "application/json; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(v)
+	_ = json.NewEncoder(w).Encode(v) // the client is gone: nobody left to tell
 }
 
 // fail answers with a fixed error code (design 3.15); never input.
@@ -404,8 +404,7 @@ func (s *Server) proof(w http.ResponseWriter, payload, name, route string) bool 
 // bodyKind sorts a refused body into "json" (its shape) or "field" (a
 // field rule after decoding) for the rejection counters.
 func bodyKind(err error) string {
-	var e *request.Error
-	if errors.As(err, &e) && e.Field != "" && e.Rule != "duplicate key" && e.Rule != "not a string" && e.Rule != "missing" {
+	if e, ok := errors.AsType[*request.Error](err); ok && e.Field != "" && e.Rule != "duplicate key" && e.Rule != "not a string" && e.Rule != "missing" {
 		return "field"
 	}
 	return "json"

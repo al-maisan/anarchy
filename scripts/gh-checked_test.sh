@@ -28,7 +28,7 @@ printf '%s\n' "\$@" >"$tmp/gh-args"
 for a in "\$@"; do case "\$a" in --body-file=*) cat "\${a#--body-file=}" >"$tmp/gh-body" ;; esac; done
 prev=""
 for a in "\$@"; do [ "\$prev" = --body-file ] && cat "\$a" >"$tmp/gh-body"; prev=\$a; done
-exit 0
+exit "\${FAKE_GH_EXIT:-0}"
 EOF
 chmod +x "$tmp/bin/gh"
 export PATH="$tmp/bin:$PATH"
@@ -126,6 +126,13 @@ run api-missing-file refused -- api x -F "body=@$tmp/none.md"
 run api-clean sent -- api repos/o/r/pulls/1/comments -f "body=fine" -F line=3
 run api-get sent -- api repos/o/r
 run release usage -- release create v1
+# gh's own exit code is passed on.
+rc=0
+FAKE_GH_EXIT=7 "$src/gh-checked.sh" pr create --title "Add x" --body "y" >/dev/null 2>&1 || rc=$?
+if [ "$rc" -ne 7 ]; then
+	printf 'FAIL gh-exit-code: %s, want 7\n' "$rc" >&2
+	failures=$((failures + 1))
+fi
 rm "$ANARCHY_GATE_DIR/private-words"
 run missing-config refused -- pr create --title "x" --body "y"
 

@@ -41,7 +41,7 @@ func (d *Duration) UnmarshalText(b []byte) error {
 	if m == nil {
 		return fmt.Errorf("duration %q: want a number and s, m, h or d", b)
 	}
-	n, _ := strconv.Atoi(string(m[1]))
+	n, _ := strconv.Atoi(string(m[1])) // durationRe: at most 5 digits
 	unit := map[string]time.Duration{"s": time.Second, "m": time.Minute, "h": time.Hour, "d": 24 * time.Hour}[string(m[2])]
 	*d = Duration(time.Duration(n) * unit)
 	return nil
@@ -277,7 +277,7 @@ func (m *Main) check() error {
 	}
 	for _, h := range m.VideoHosts {
 		if err := fields.Hostname(h); err != nil {
-			return fmt.Errorf("video_hosts: %q: %v", h, err)
+			return fmt.Errorf("video_hosts: %q: %w", h, err)
 		}
 	}
 
@@ -301,10 +301,10 @@ func (m *Main) check() error {
 		return errors.New(`smtp.tls: want "implicit" or "starttls"`)
 	}
 	if err := fields.Address(s.Sender); err != nil {
-		return fmt.Errorf("smtp.sender: %v", err)
+		return fmt.Errorf("smtp.sender: %w", err)
 	}
 	if err := fields.Hostname(s.MessageIDDomain); err != nil {
-		return fmt.Errorf("smtp.message_id_domain: %v", err)
+		return fmt.Errorf("smtp.message_id_domain: %w", err)
 	}
 
 	host, port, err := net.SplitHostPort(m.Sync.Address)

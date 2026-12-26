@@ -390,6 +390,17 @@ func (r *relay) client() *Relay {
 		}}
 }
 
+// noDeadline is a connection whose deadline cannot be set.
+type noDeadline struct {
+	net.Conn
+	used, closed bool
+}
+
+func (c *noDeadline) SetDeadline(time.Time) error { return errors.New("no deadline") }
+func (c *noDeadline) Read([]byte) (int, error)    { c.used = true; return 0, io.EOF }
+func (c *noDeadline) Write(b []byte) (int, error) { c.used = true; return len(b), nil }
+func (c *noDeadline) Close() error                { c.closed = true; return nil }
+
 func TestSend(t *testing.T) {
 	msg := []byte("Subject: x\r\n\r\nhello\r\n")
 	for name, c := range map[string]struct {
@@ -459,6 +470,13 @@ func TestSend(t *testing.T) {
 	}
 	if got, _ := (&Relay{Host: "relay.example.org", Port: 25}).Send(context.Background(), "a@example.org", "b@example.org", msg); got != Failed {
 		t.Errorf("no EHLO name: %v", got)
+	}
+	// A connection that takes no deadline is not used: nothing would cut a
+	// silent relay. Nothing is read or written on it, and it is closed.
+	nd := &noDeadline{}
+	open := &Relay{Host: "relay.example.org", Port: 587, Implicit: true, HeloName: "mail.example.org", dial: func(context.Context, string, string) (net.Conn, error) { return nd, nil }}
+	if got, err := open.Send(context.Background(), "a@example.org", "b@example.org", msg); got != Retry || err == nil || !strings.Contains(err.Error(), "smtp: deadline") || nd.used || !nd.closed {
+		t.Errorf("no deadline: %v %v, used %v, closed %v", got, err, nd.used, nd.closed)
 	}
 	r2 := newRelay(t)
 	for _, bad := range [][2]string{{"a@example.org\r\nRCPT TO:<x@example.org>", "b@example.org"}, {"a@example.org", "b@example.org>\r\nDATA"}, {"A <a@example.org>", "b@example.org"}} {

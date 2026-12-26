@@ -38,7 +38,7 @@ type Phases struct {
 type Report struct {
 	Pull        PullStats
 	PullErr     error
-	Unreadable  int // copies in incoming/ that could not be read (alert)
+	Unreadable  int // copies in incoming/ that could not be read, or not removed (core prints the count)
 	TempRemoved int // temp files a killed run left
 	TempErr     error
 	Turns       int

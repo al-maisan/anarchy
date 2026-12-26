@@ -28,7 +28,7 @@ const maxAddrLine = 254 + 1
 // anarchyctl, as anarchy-core.
 func runNoMail(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 2 || args[0] != "--remove" || args[1] != "-" {
-		io.WriteString(stderr, "usage: printf '%s\\n' \"$address\" | anarchy nomail --remove - (the address on stdin, never as an argument)\n")
+		fmt.Fprintf(stderr, "usage: printf '%%s\\n' \"$address\" | anarchy nomail --remove - (the address on stdin, never as an argument)\n")
 		return exitUsage
 	}
 	// Read before the lock: a slow stdin must not hold core's lock.

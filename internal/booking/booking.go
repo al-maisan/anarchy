@@ -204,8 +204,8 @@ func due(d *Data, kind string) {
 // confirm_sent and starts the link's lifetime (design 3.5 step 2).
 func Sent(r *core.Request, kind string, at time.Time) error {
 	var d Data
-	if err := json.Unmarshal(r.Data, &d); err != nil {
-		return err
+	if json.Unmarshal(r.Data, &d) != nil {
+		return errors.New("booking: malformed booking data")
 	}
 	if d.Mails[kind] != "due" {
 		return errors.New("booking: mail not due")

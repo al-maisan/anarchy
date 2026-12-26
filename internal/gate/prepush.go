@@ -34,7 +34,7 @@ func verifyStatus(kind, id string) string {
 	var errb bytes.Buffer
 	cmd := exec.Command("git", "verify-"+kind, "--raw", id)
 	cmd.Stderr = &errb
-	_ = cmd.Run()
+	_ = cmd.Run() // the status lines decide, see above
 	return errb.String()
 }
 
@@ -304,7 +304,7 @@ func AddedLines(diff string) []Added {
 			head = false
 			n = 0
 			if f := strings.Fields(l); len(f) > 2 {
-				fmt.Sscanf(strings.SplitN(strings.TrimPrefix(f[2], "+"), ",", 2)[0], "%d", &n)
+				_, _ = fmt.Sscanf(strings.SplitN(strings.TrimPrefix(f[2], "+"), ",", 2)[0], "%d", &n) // git wrote the header; on a miss the line numbers start at 0
 			}
 		case !head && strings.HasPrefix(l, "+"):
 			out = append(out, Added{fmt.Sprintf("%s:%d", file, n), l[1:]})

@@ -4,6 +4,7 @@ package probe_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -55,11 +56,11 @@ func TestProbeRefuses(t *testing.T) {
 	}{
 		{"no expand", &probetest.Fake{NoExpand: true}, "no server-side expand"},
 		{"query fails", &probetest.Fake{ReportFails: true}, "calendar-query: caldav: status 500"},
-		{"no If-None-Match", &probetest.Fake{NoIfNoneMatch: true}, "If-None-Match: * over an existing object: want 412"},
-		{"no If-Match", &probetest.Fake{NoIfMatch: true}, "PUT with an old If-Match: want 412"},
+		{"no If-None-Match", &probetest.Fake{NoIfNoneMatch: true}, "If-None-Match: * over an existing object: want 412, got success"},
+		{"no If-Match", &probetest.Fake{NoIfMatch: true}, "PUT with an old If-Match: want 412, got success"},
 		{"same ETag", &probetest.Fake{SameETag: true}, "the ETag did not change"},
-		{"delete keeps", &probetest.Fake{KeepOnDelete: true}, "GET after DELETE: want 404"},
-		{"DELETE ignores If-Match", &probetest.Fake{NoDelIfMatch: true}, "DELETE with an old If-Match: want 412"},
+		{"delete keeps", &probetest.Fake{KeepOnDelete: true}, "GET after DELETE: want 404, got success"},
+		{"DELETE ignores If-Match", &probetest.Fake{NoDelIfMatch: true}, "DELETE with an old If-Match: want 412, got success"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := serve(t, tc.f)
@@ -138,5 +139,33 @@ func TestProbeKeepsForeign(t *testing.T) {
 	}
 	if o, ok := f.Get(probe.Name); !ok || o != foreign {
 		t.Errorf("foreign object deleted or changed: %q", o)
+	}
+}
+
+// failPut fails the n-th Put with err.
+type failPut struct {
+	probe.Calendar
+	n   int
+	err error
+}
+
+func (f *failPut) Put(ctx context.Context, coll, name, data, ifMatch string) (string, error) {
+	if f.n--; f.n == 0 {
+		return "", f.err
+	}
+	return f.Calendar.Put(ctx, coll, name, data, ifMatch)
+}
+
+// A step that must get a 412 but fails another way names the step and keeps
+// the cause.
+func TestProbeWrongError(t *testing.T) {
+	boom := errors.New("boom")
+	f := &probetest.Fake{}
+	err := probe.Run(context.Background(), &failPut{Calendar: serve(t, f), n: 2, err: boom}, coll)
+	if !errors.Is(err, boom) || !strings.Contains(err.Error(), "over an existing object: want 412, got: boom") {
+		t.Fatalf("got %v", err)
+	}
+	if f.Has(probe.Name) {
+		t.Error("probe left behind after a failure")
 	}
 }

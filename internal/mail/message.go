@@ -86,7 +86,7 @@ func randomToken(n int) (string, error) {
 // another header (design 3.12).
 func MessageID(domain string) (string, error) {
 	if err := fields.Hostname(domain); err != nil {
-		return "", fmt.Errorf("message-id domain: %v", err)
+		return "", fmt.Errorf("message-id domain: %w", err)
 	}
 	t, err := randomToken(16)
 	if err != nil {
@@ -105,11 +105,11 @@ func (m *Message) Bytes() ([]byte, string, error) {
 	}
 	from, err := address(m.FromName, m.From)
 	if err != nil {
-		return nil, "", fmt.Errorf("from: %v", err)
+		return nil, "", fmt.Errorf("from: %w", err)
 	}
 	to, err := address("", m.To)
 	if err != nil {
-		return nil, "", fmt.Errorf("to: %v", err)
+		return nil, "", fmt.Errorf("to: %w", err)
 	}
 	id, err := MessageID(m.IDDomain)
 	if err != nil {
@@ -129,7 +129,7 @@ func (m *Message) Bytes() ([]byte, string, error) {
 	if m.ReplyTo != "" {
 		rt, err := address("", m.ReplyTo)
 		if err != nil {
-			return nil, "", fmt.Errorf("reply-to: %v", err)
+			return nil, "", fmt.Errorf("reply-to: %w", err)
 		}
 		h("Reply-To", rt)
 	}
@@ -144,8 +144,12 @@ func (m *Message) Bytes() ([]byte, string, error) {
 	b.WriteString("--" + boundary + "\r\n")
 	b.WriteString("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
 	qp := quotedprintable.NewWriter(&b)
-	qp.Write([]byte(strings.ReplaceAll(strings.ReplaceAll(m.Text, "\r\n", "\n"), "\n", "\r\n")))
-	qp.Close()
+	if _, err := qp.Write([]byte(strings.ReplaceAll(strings.ReplaceAll(m.Text, "\r\n", "\n"), "\n", "\r\n"))); err != nil {
+		return nil, "", fmt.Errorf("text: %w", err)
+	}
+	if err := qp.Close(); err != nil {
+		return nil, "", fmt.Errorf("text: %w", err)
+	}
 	b.WriteString("\r\n")
 	if m.Calendar != "" {
 		b.WriteString("--" + boundary + "\r\n")

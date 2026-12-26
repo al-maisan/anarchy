@@ -308,7 +308,7 @@ func reply(w http.ResponseWriter, code int, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(v)
+	_ = json.NewEncoder(w).Encode(v) // the caller is gone: it asks again, nothing is dropped before its ack
 }
 
 func fail(w http.ResponseWriter, code int, e string) { reply(w, code, map[string]string{"error": e}) }
@@ -367,7 +367,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusBadRequest, "bad_request")
 			return
 		}
-		max, _ := strconv.Atoi(m[1])
+		max, _ := strconv.Atoi(m[1]) // maxQueryRe: 1..100
 		reply(w, http.StatusOK, InboxResponse{V: Format, Entries: append([]string{}, s.store.take(max, time.Now())...)})
 	case "POST /sync/ack":
 		var a Ack

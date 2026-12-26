@@ -19,7 +19,7 @@ import (
 // (core's loopback port); anything else, or one of them missing, is an
 // error, so the service stops instead of running half-wired (design 3.9).
 func Listeners(getenv func(string) string) (public, sync net.Listener, err error) {
-	if pid, _ := strconv.Atoi(getenv("LISTEN_PID")); pid != os.Getpid() {
+	if pid, _ := strconv.Atoi(getenv("LISTEN_PID")); pid != os.Getpid() { // no number gives 0, never our pid
 		return nil, nil, errors.New("listeners: not started by systemd socket activation for this process")
 	}
 	n, err := strconv.Atoi(getenv("LISTEN_FDS"))
@@ -42,7 +42,7 @@ func Listeners(getenv func(string) string) (public, sync net.Listener, err error
 		}
 		f := os.NewFile(uintptr(fd), name)
 		l, err := net.FileListener(f)
-		f.Close()
+		_ = f.Close() // FileListener works on its own copy of the descriptor
 		if err != nil {
 			return nil, nil, fmt.Errorf("listeners: socket %q: %w", name, err)
 		}
@@ -66,8 +66,15 @@ func ReadSyncKey(dir string) ([]byte, error) {
 	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
 		return nil, errors.New("sync.key: want a regular file of exactly 32 bytes")
 	}
+	return readKey(f)
+}
+
+// readKey reads a key of exactly 32 bytes: the 33rd read must find the end
+// of the input. A read error after 32 bytes is not the end (the file may
+// be longer), so no key is taken.
+func readKey(r io.Reader) ([]byte, error) {
 	b := make([]byte, 33)
-	if n, _ := io.ReadFull(f, b); n != 32 {
+	if n, err := io.ReadFull(r, b); n != 32 || !errors.Is(err, io.ErrUnexpectedEOF) {
 		return nil, errors.New("sync.key: want a regular file of exactly 32 bytes")
 	}
 	return b[:32], nil
