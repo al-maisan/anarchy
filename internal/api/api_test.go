@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -140,9 +141,28 @@ func (e *env) solve(tenant, route string) string {
 	if err := json.Unmarshal([]byte(body), &c); err != nil {
 		e.t.Fatal(err)
 	}
-	sol, err := altcha.SolveChallenge(altcha.SolveChallengeOptions{Challenge: c, DeriveKey: altcha.DeriveKeyPBKDF2()})
-	if err != nil || sol == nil {
-		e.t.Fatalf("solve: %v", err)
+	// One worker per CPU, each on its own counters (start i, step n); the
+	// first solution stops the others. The server checks it like any other.
+	n := runtime.GOMAXPROCS(0)
+	stop, res := make(chan struct{}), make(chan *altcha.Solution, n)
+	for i := range n {
+		go func() {
+			s, err := altcha.SolveChallenge(altcha.SolveChallengeOptions{Challenge: c, DeriveKey: altcha.DeriveKeyPBKDF2(), CounterStart: i, CounterStep: n, StopChan: stop})
+			if err != nil {
+				s = nil
+			}
+			res <- s
+		}()
+	}
+	var sol *altcha.Solution
+	for range n {
+		if s := <-res; s != nil && sol == nil {
+			sol = s
+			close(stop)
+		}
+	}
+	if sol == nil {
+		e.t.Fatal("solve: no solution")
 	}
 	b, _ := json.Marshal(altcha.Payload{Challenge: c, Solution: *sol})
 	return base64.StdEncoding.EncodeToString(b)
