@@ -4,7 +4,9 @@
 # `pip install --no-deps --require-hashes`. To raise the version, change the
 # radicale line and its hash (PyPI's sha256 of the wheel) and check its
 # Requires-Dist. pika and requests are left out on purpose: they serve only
-# the RabbitMQ hook and OAuth2 login, which the tests do not use.
+# the RabbitMQ hook and OAuth2 login, which the tests do not use. bcrypt
+# (no Requires-Dist) checks the bcrypt lines anarchy-provision writes; its
+# hashes are the x86_64 abi3 wheels of PyPI.
 radicale==3.5.3 --hash=sha256:73122e79e3c0370d32976571f24b7d036fa617728cdeabd19d5f7e0469779176
 vobject==0.9.13 --hash=sha256:63cf3d8ff8b8b59ade359006009e9de40b8bc8cc622b2187f4f08e0909b7ddde
 python-dateutil==4.0.0 --hash=sha256:a5e246f79eb80475e691bf93862cead98decd8a498cf53ba0516fcdc0f50dc1c
@@ -13,3 +15,4 @@ defusedxml==0.7.1 --hash=sha256:a352e7e428770286cc899e2542b6cdaedb2b4953ff269a21
 passlib==1.9.6 --hash=sha256:6eb8d453f04020d45c0e3c8004e9a9d3ee3a95a20a4f228cd0ad4ef8f4f04084
 pytz==2026.6 --hash=sha256:7fed3fee8fd6bd4a2b7b75a8d56021d0624127bf69bd5691f115db929ac570b3
 tzdata==2026.6 --hash=sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec
+bcrypt==5.1.0 --hash=sha256:ca3a9bbafb9481e6366c4e02f4614dfc9e2fc8fd05182c8f1c18fa0b7b54794a --hash=sha256:516dda021fffcead050780c5cd1c80093b3ec8450f778bf897226238db444e97 --hash=sha256:af2ca94022c194383f2ce348b865b263d9da264e410333126cb3967698f2b638 --hash=sha256:3a6ec9d0f7252345a9eb48b6b635708171b26f20791d7ee7dc3ee958d3a3d3b0 --hash=sha256:2cbd0443b01716ec6e4843a189cfad35de62d1085d199d34cc3b0edbe07a1fbb --hash=sha256:fccf7eba8e03af36a77895b9e321aaadac745b5b265fd1a6c571ab1c584819fe

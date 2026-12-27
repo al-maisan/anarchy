@@ -5,9 +5,14 @@
 # pinned in scripts/radicale/requirements.txt, the shipped rights file
 # examples/radicale/rights, synthetic users with a random password, storage
 # in a temp directory, listening on 127.0.0.1 only. Then runs the
-# TestRadicale* tests of internal/caldav, internal/booking and cmd/anarchy
-# (anarchy check) against it. CLI_SANDBOX=1 (CI only) then runs
-# scripts/cli-sandbox-test.sh against the same Radicale.
+# TestRadicale* tests of internal/caldav, internal/booking,
+# internal/provision (the live probe) and cmd/anarchy (anarchy check) against it. htpasswd_encryption is autodetect, and the
+# operator's line is bcrypt from the start: Radicale 3.5.3 checks bcrypt
+# lines under autodetect only when one was there at its start (else 500),
+# and anarchy-provision writes bcrypt lines. CLI_SANDBOX=1 (GitHub-hosted
+# CI only) keeps the users file in /etc/radicale/users, the one place the
+# helper's sandbox may write, and then runs scripts/cli-sandbox-test.sh
+# against the same Radicale.
 #
 # RADICALE_PYTHON=<python with radicale installed> uses that Radicale (it
 # must be the pinned version); else a venv is made in the temp directory and
@@ -49,16 +54,32 @@ fi
 [ "$got" = "$want" ] || { echo "radicale-test: Radicale $got, want $want" >&2; exit 1; }
 
 pw=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
-for u in anna-k7q2x9 ben-p3m8w2 op-r4t6y8 carl-m2n4b6 dora-h5j7k9 erik-q8w3e5 svc_anna-k7q2x9 svc_ben-p3m8w2 svc_carl-m2n4b6 svc_dora-h5j7k9 svc_erik-q8w3e5; do
+# The password goes to Python on stdin; cost 4 keeps the logins fast.
+bc=$(printf '%s' "$pw" | "$py" -I -c 'import sys, bcrypt; print(bcrypt.hashpw(sys.stdin.buffer.read(), bcrypt.gensalt(4)).decode())')
+# shellcheck disable=SC2016 # a literal bcrypt prefix
+case $bc in '$2b$04$'*) ;; *) echo "radicale-test: no bcrypt hash (is the Python bcrypt module installed?)" >&2; exit 1 ;; esac
+printf 'op-r4t6y8:%s\n' "$bc" >"$tmp/users"
+for u in anna-k7q2x9 ben-p3m8w2 carl-m2n4b6 dora-h5j7k9 erik-q8w3e5 svc_anna-k7q2x9 svc_ben-p3m8w2 svc_carl-m2n4b6 svc_dora-h5j7k9 svc_erik-q8w3e5; do
 	printf '%s:%s\n' "$u" "$pw"
-done >"$tmp/users"
+done >>"$tmp/users"
+users=$tmp/users
+if [ "${CLI_SANDBOX:-0}" = 1 ]; then
+	[ "${GITHUB_ACTIONS:-}" = true ] && [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ] ||
+		{ echo "radicale-test: CLI_SANDBOX changes the host: GitHub-hosted CI runners only" >&2; exit 1; }
+	[ ! -e /etc/radicale ] || { echo "radicale-test: /etc/radicale exists" >&2; exit 1; }
+	users=/etc/radicale/users
+	# The runner's while the Go tests edit it, root's (as on a host) for
+	# cli-sandbox-test.sh.
+	sudo install -d -m 0755 -o "$(id -u)" -g "$(id -g)" /etc/radicale
+	sudo install -m 0600 -o "$(id -u)" -g "$(id -g)" "$tmp/users" "$users"
+fi
 cat >"$tmp/config" <<EOF
 [server]
 hosts = 127.0.0.1:$port
 [auth]
 type = htpasswd
-htpasswd_filename = $tmp/users
-htpasswd_encryption = plain
+htpasswd_filename = $users
+htpasswd_encryption = autodetect
 [rights]
 type = from_file
 file = $repo/examples/radicale/rights
@@ -89,8 +110,9 @@ until ready; do
 done
 echo "radicale-test: Radicale $got on 127.0.0.1:$port"
 
-ANARCHY_RADICALE_URL="http://127.0.0.1:$port" ANARCHY_RADICALE_PASSWORD="$pw" \
-	go test -race -count=1 -v -run '^TestRadicale' ./internal/caldav/ ./internal/booking/ ./cmd/anarchy/
+ANARCHY_RADICALE_URL="http://127.0.0.1:$port" ANARCHY_RADICALE_PASSWORD="$pw" ANARCHY_RADICALE_USERS="$users" \
+	go test -race -count=1 -v -run '^TestRadicale' ./internal/caldav/ ./internal/booking/ ./internal/provision/ ./cmd/anarchy/
 if [ "${CLI_SANDBOX:-0}" = 1 ]; then
-	ANARCHY_RADICALE_URL="http://127.0.0.1:$port" ANARCHY_RADICALE_PASSWORD="$pw" scripts/cli-sandbox-test.sh
+	sudo chown root:root /etc/radicale
+	ANARCHY_RADICALE_URL="http://127.0.0.1:$port" ANARCHY_RADICALE_PASSWORD="$pw" ANARCHY_RADICALE_USERS="$users" scripts/cli-sandbox-test.sh
 fi

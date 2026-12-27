@@ -4,7 +4,7 @@
 # Keeps the deployment examples honest (design 3.9, 3.11, 3.12, 9): the
 # settings the design names are in the units and agree with each other;
 # the systemd units parse with no unknown key and score at most 1.5 in
-# systemd-analyze security; the nft table loads; the rules check fails
+# systemd-analyze security (the root helper at most 1.9); the nft table loads; the rules check fails
 # closed; another local user cannot connect to the sync port; core's
 # network paths work without AF_UNIX; the Caddyfile is valid. A missing
 # tool is skipped with a note, unless REQUIRE_TOOLS=1 (CI), then it fails.
@@ -42,19 +42,21 @@ want $shared User anarchy-core
 	fail "anarchy-cli.service.d/shared.conf must be a symlink to ../anarchy-core.service.d/shared.conf"
 [ "$(ls -A "$ex/systemd/anarchy-cli.service.d")" = shared.conf ] && [ "$(ls -A "$ex/systemd/anarchy-core.service.d")" = shared.conf ] ||
 	fail "the core and CLI drop-in directories must hold shared.conf only"
-# The root helper's transient unit (design 3.17): root, no network, writes
-# only /etc/anarchy, and the marker without which the helper refuses.
-prov=systemd/anarchy-provision.service.d/sandbox.conf
+# The root helper's transient units (design 3.17): root, Radicale on this
+# host only, writes only /etc/anarchy and Radicale's config directory, and
+# the marker without which the helper refuses.
+prov=systemd/anarchy-provision-.service.d/sandbox.conf
 want $prov User root
-want $prov ReadWritePaths /etc/anarchy
-want $prov PrivateNetwork yes
-want $prov RestrictAddressFamilies none
+want $prov ReadWritePaths "/etc/anarchy -/etc/radicale"
+want $prov IPAddressDeny any
+want $prov IPAddressAllow localhost
+want $prov RestrictAddressFamilies "AF_INET AF_INET6"
 want $prov Environment ANARCHY_UNIT=anarchy-provision
 want $prov CapabilityBoundingSet "CAP_CHOWN CAP_DAC_READ_SEARCH"
 # @privileged holds @chown: the helper must get it back (last), core must not.
 [ "$(key $prov SystemCallFilter | tail -n 1)" = @chown ] || fail "$prov: the last SystemCallFilter= must be @chown"
 ! key $shared SystemCallFilter | grep -q chown || fail "$shared: core must not get @chown"
-[ "$(ls -A "$ex/systemd/anarchy-provision.service.d")" = sandbox.conf ] ||
+[ "$(ls -A "$ex/systemd/anarchy-provision-.service.d")" = sandbox.conf ] ||
 	fail "the helper's drop-in directory must hold sandbox.conf only"
 want systemd/anarchy-api.service RestrictAddressFamilies none
 want systemd/anarchy-api.service PrivateNetwork yes
@@ -78,8 +80,8 @@ if command -v systemd-analyze >/dev/null; then
 	cp -a "$ex/systemd/." "$root/etc/systemd/system/"
 	# anarchyctl starts the helper as a transient unit: a stand-in with its
 	# command line, so its drop-in is read and scored like the others.
-	printf '[Service]\nType=exec\nExecStart=/usr/local/lib/anarchy/anarchy-provision\n' >"$root/etc/systemd/system/anarchy-provision.service"
-	units="anarchy-provision.service"
+	printf '[Service]\nType=exec\nExecStart=/usr/local/lib/anarchy/anarchy-provision\n' >"$root/etc/systemd/system/anarchy-provision-1.service"
+	units="anarchy-provision-1.service"
 	for u in "$ex"/systemd/*.service "$ex"/systemd/*.socket "$ex"/systemd/*.timer "$ex"/systemd/*.mount; do
 		units="$units ${u##*/}"
 	done
@@ -88,10 +90,14 @@ if command -v systemd-analyze >/dev/null; then
 	if printf '%s\n' "$out" | grep -E 'Unknown key|Unknown section|Failed to parse|Invalid|unknown lvalue'; then
 		fail "systemd units do not parse cleanly"
 	fi
-	for u in "$ex"/systemd/*.service anarchy-provision.service; do
+	for u in "$ex"/systemd/*.service; do
 		systemd-analyze security --offline=true --root="$root" --threshold=15 "$(basename "$u")" >/dev/null 2>&1 ||
 			fail "$u: exposure above 1.5"
 	done
+	# The root helper alone may score up to 1.9 (maintainer, #26): root and
+	# the loopback network to Radicale are what it is for.
+	systemd-analyze security --offline=true --root="$root" --threshold=19 anarchy-provision-1.service >/dev/null 2>&1 ||
+		fail "anarchy-provision-.service.d: exposure above 1.9"
 	rm -rf "$root"
 else
 	missing systemd-analyze

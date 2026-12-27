@@ -34,16 +34,25 @@ check | resume | migrate | cancel | tenant | nomail) ;;
 	exit 2
 	;;
 esac
-# tenant add, show and set write (or read) root-owned files: the root
-# helper anarchy-provision, as the transient unit anarchy-provision.service
-# with its own sandbox (drop-in anarchy-provision.service.d/sandbox.conf).
+# tenant add, show and set write (or read) root-owned files, and check
+# first runs the live probe (design 3.17): the root helper
+# anarchy-provision, as a transient unit anarchy-provision-<pid>.service
+# with its own sandbox (drop-in anarchy-provision-.service.d/sandbox.conf).
+# Each run has its own unit, so a second one waits for the helper's lock.
+provision() {
+	systemd-run --unit="anarchy-provision-$$" --service-type=exec --quiet --wait --pipe --collect \
+		--description="anarchy provision" -p RuntimeMaxSec=10min -- /usr/local/lib/anarchy/anarchy-provision "$@"
+}
 if [ "$1" = tenant ]; then
 	case "${2:-}" in
 	add | show | set)
-		exec systemd-run --unit=anarchy-provision --service-type=exec --quiet --wait --pipe --collect \
-			--description="anarchy provision" -p RuntimeMaxSec=10min -- /usr/local/lib/anarchy/anarchy-provision "$@"
+		provision "$@"
+		exit
 		;;
 	esac
+fi
+if [ "$1" = check ]; then
+	provision probe || exit
 fi
 # migrate alone may write its copies (guest data) to the copy place
 # (design 3.5); every other subcommand gets the shared sandbox as it is.

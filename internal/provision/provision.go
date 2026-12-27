@@ -3,12 +3,13 @@
 // Package provision is the work of anarchy-provision, the root helper
 // (design 3.17): the tenant commands that write root-owned files. It is
 // the only writer of the tenant list and the tenant files; core reads them
-// and cannot write them (its sandbox mounts /etc/anarchy read-only). The
-// Radicale account steps (users file, first login, service password) come
-// with #26.
+// and cannot write them (its sandbox mounts /etc/anarchy read-only), and
+// of Radicale's users file: only the lines of the tenant it was called
+// for, and of its probe user.
 package provision
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/al-maisan/anarchy/internal/config"
@@ -28,7 +30,12 @@ type Env struct {
 	Etc  string    // /etc/anarchy
 	Gid  int       // group of the files core reads (anarchy-core)
 	Rand io.Reader // crypto/rand.Reader
-	Out  io.Writer
+	Out  io.Writer // the command's output (it holds the tenant's password once)
+	Log  io.Writer // alerts and warnings
+	// LockWait is how long a command waits for another one to finish.
+	LockWait time.Duration
+
+	hook func(step string) error // tests: stop after a step of add
 }
 
 // baseRe is the part of a name the operator gives: lower-case letters and
@@ -51,14 +58,23 @@ func (e *Env) file(n string) string {
 	return filepath.Join(e.tenants(), n+".toml")
 }
 
-// lock takes the helper's lock; one tenant command at a time.
+// lock takes the helper's lock, one command at a time; a second one
+// waits for it (up to LockWait).
 func (e *Env) lock() (func(), error) {
-	unlock, err := core.Lock(filepath.Join(e.Etc, "provision.lock"))
-	if errors.Is(err, core.ErrLocked) {
-		return nil, errors.New("another tenant command is running")
+	deadline := time.Now().Add(e.LockWait)
+	for {
+		unlock, err := core.Lock(filepath.Join(e.Etc, "provision.lock"))
+		if !errors.Is(err, core.ErrLocked) {
+			return unlock, err
+		}
+		if time.Now().After(deadline) {
+			return nil, errors.New("another tenant command is still running")
+		}
+		time.Sleep(lockRetry)
 	}
-	return unlock, err
 }
+
+const lockRetry = 200 * time.Millisecond
 
 // load reads the main config and the tenant list.
 func (e *Env) load() (*config.Main, *config.TenantList, error) {
@@ -108,6 +124,9 @@ func (e *Env) Add(base, user, calendar string) error {
 	if managed && calendar != "" {
 		return errors.New("--calendar needs --existing-user: a new account uses <name>/calendar")
 	}
+	if user == ProbeUser {
+		return errors.New("--existing-user: the probe user is never a tenant")
+	}
 	if !managed && !config.ValidRadicaleUser(user) {
 		return fmt.Errorf("--existing-user %+q: want 3 to 64 of a-z 0-9 _ -, not starting with svc_", user)
 	}
@@ -148,14 +167,12 @@ func (e *Env) Add(base, user, calendar string) error {
 	for _, t := range l.Tenants {
 		owners[t.RadicaleUser] = t.Name
 	}
-	// Rule 1 of the rights file gives svc_<x> read access to x/calendar: a
-	// svc_ user that is not a tenant's service user could read a calendar.
-	// svc_<user> of the existing user being added becomes its service user
-	// (a page made by hand before the tenant list has one).
-	for u := range users { // lower case: a login in any case counts
-		if x, ok := strings.CutPrefix(u, "svc_"); ok && owners[x] == "" && (managed || x != user) {
-			return fmt.Errorf("users file: login %+q starts with svc_ but is not the service user of a tenant in the tenant list; remove it first", u)
-		}
+	keep := "" // svc_<user> of the existing user being added
+	if !managed {
+		keep = user
+	}
+	if err := ghostSvc(users, l, keep); err != nil {
+		return err
 	}
 	if !managed {
 		if users[user] != user { // exactly: without lc_username Bob is not bob
@@ -165,6 +182,14 @@ func (e *Env) Add(base, user, calendar string) error {
 			return fmt.Errorf("--existing-user %s: already the Radicale user of tenant %s", user, t)
 		}
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), RunLimit)
+	defer cancel()
+	if err := e.liveProbe(ctx, m, l, keep); err != nil {
+		return err
+	}
+	if users, err = loadUsers(m.Radicale.UsersFile); err != nil { // the probe may have added its user
+		return err
+	}
 	name, err := e.newName(base, l, users)
 	if err != nil {
 		return err
@@ -172,19 +197,30 @@ func (e *Env) Add(base, user, calendar string) error {
 	if managed {
 		user, calendar = name, name+"/calendar"
 	}
-	ent := config.ListEntry{Name: name, Status: config.StatusAdding, RadicaleUser: user, AccountManaged: managed, BusyCollection: calendar}
-	l.Tenants = append(l.Tenants, ent)
+	l.Tenants = append(l.Tenants, config.ListEntry{Name: name, Status: config.StatusAdding, RadicaleUser: user, AccountManaged: managed, BusyCollection: calendar})
 	if err := e.writeList(l); err != nil {
 		return err
 	}
-	if err := core.WriteAtomic(e.tenants(), name+".toml", emptyTenant(name), 0o640, e.Gid); err != nil {
-		return fmt.Errorf("tenant %s: default config: %w (the tenant stays in status adding)", name, err)
+	if err := e.step("list"); err != nil {
+		return err
 	}
-	l.Entry(name).Status = config.StatusActive
-	if err := e.writeList(l); err != nil {
-		return fmt.Errorf("tenant %s: %w (the tenant stays in status adding)", name, err)
+	return e.complete(ctx, m, l, name)
+}
+
+// ghostSvc refuses a svc_ login that is no tenant's service user: rule 1
+// of the rights file gives svc_<x> read access to x/calendar (design 3.17).
+// svc_<keep> is allowed: the existing user being added gets it as its
+// service user (a page made by hand before the tenant list has one).
+func ghostSvc(users map[string]string, l *config.TenantList, keep string) error {
+	owners := map[string]bool{}
+	for _, t := range l.Tenants {
+		owners[t.RadicaleUser] = true
 	}
-	e.printAdded(ent)
+	for u := range users { // lower case: a login in any case counts
+		if x, ok := strings.CutPrefix(u, "svc_"); ok && !owners[x] && (keep == "" || x != keep) {
+			return fmt.Errorf("users file: login %+q starts with svc_ but is not the service user of a tenant in the tenant list; remove it first", u)
+		}
+	}
 	return nil
 }
 
@@ -226,25 +262,32 @@ func (e *Env) writeList(l *config.TenantList) error {
 	return nil
 }
 
-func (e *Env) printAdded(t config.ListEntry) {
+func (e *Env) printAdded(t config.ListEntry, pass string) {
 	w := e.Out
 	fmt.Fprintf(w, "anarchy-provision: tenant %s added; its page is off until its settings are set\n", t.Name)
 	if t.AccountManaged {
-		fmt.Fprintf(w, "  Radicale user: %s (to be made by hand: \"Adding a page\", step 2, in examples/README.md)\n", t.RadicaleUser)
+		fmt.Fprintf(w, "  Radicale user: %s, password (shown only now; hand it to the tenant): %s\n", t.RadicaleUser, pass)
 	} else {
-		fmt.Fprintf(w, "  Radicale user: %s (existing; its service user svc_%s by hand: \"Adding a page\", step 2, in examples/README.md)\n", t.RadicaleUser, t.RadicaleUser)
+		fmt.Fprintf(w, "  Radicale user: %s (existing, its password unchanged); service user svc_%s made\n", t.RadicaleUser, t.RadicaleUser)
 	}
 	fmt.Fprintf(w, "  busy calendar: %s\n", t.BusyCollection)
 	fmt.Fprintf(w, "  settings: anarchyctl tenant set %s < file (see examples/tenant.example.toml)\n", t.Name)
-	if t.BusyCollection != t.RadicaleUser+"/calendar" {
-		// Rule 1 of the rights file covers only <user>/calendar (design 3.17).
-		// User and collection are of a-z A-Z 0-9 . _ -: only the dot is
-		// special in a pattern, and neither has braces.
-		u, c := regexp.QuoteMeta(t.RadicaleUser), regexp.QuoteMeta(t.BusyCollection)
-		fmt.Fprintf(w, "  add these two rules to Radicale's rights file before rule 1, then restart Radicale once:\n\n"+
-			"[svc-calendar-%[1]s]\nuser: svc_%[2]s\ncollection: %[3]s\npermissions: r\n\n"+
-			"[svc-no-calendar-%[1]s]\nuser: svc_%[2]s\ncollection: %[2]s/calendar\npermissions:\n\n", t.RadicaleUser, u, c)
+}
+
+// printRules prints the two rights rules a busy calendar other than
+// <user>/calendar needs (design 3.17): before the first login, which
+// fails without them.
+func (e *Env) printRules(t config.ListEntry) {
+	if t.BusyCollection == t.RadicaleUser+"/calendar" {
+		return
 	}
+	// Rule 1 of the rights file covers only <user>/calendar. User and
+	// collection are of a-z A-Z 0-9 . _ -: only the dot is special in a
+	// pattern, and neither has braces.
+	u, c := regexp.QuoteMeta(t.RadicaleUser), regexp.QuoteMeta(t.BusyCollection)
+	fmt.Fprintf(e.Out, "anarchy-provision: tenant %s: its busy calendar needs these two rules in Radicale's rights file, before rule 1, then one restart of Radicale:\n\n"+
+		"[svc-calendar-%[2]s]\nuser: svc_%[3]s\ncollection: %[4]s\npermissions: r\n\n"+
+		"[svc-no-calendar-%[2]s]\nuser: svc_%[3]s\ncollection: %[3]s/calendar\npermissions:\n\n", t.Name, t.RadicaleUser, u, c)
 }
 
 // tenantCount is the number of tenants for the quarter rule, counted as

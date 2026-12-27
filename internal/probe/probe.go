@@ -45,6 +45,14 @@ func object(sequence int) string {
 		fmt.Sprintf("SEQUENCE:%d\r\n", sequence) + "SUMMARY:anarchy probe\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
 }
 
+// Object is the probe event (sequence 0), for the root helper's write
+// probe (design 3.17): far in the past and transparent, like this probe.
+func Object() string { return object(0) }
+
+// Ours: data is anarchy's probe object (it holds the line UID:anarchy-probe).
+// Only such an object is ever deleted under the probe's name.
+func Ours(data string) bool { return strings.Contains(data, "\r\nUID:"+UID+"\r\n") }
+
 // remove deletes the probe object if it is there; a clean 404 is fine.
 // The tenant user can write the bookings collection, so an object under
 // this name that is not the probe (no line UID:anarchy-probe) is kept and
@@ -57,7 +65,7 @@ func remove(ctx context.Context, c Calendar, coll string) error {
 	if err != nil {
 		return fmt.Errorf("read probe: %w", err)
 	}
-	if !strings.Contains(o.Data, "\r\nUID:"+UID+"\r\n") {
+	if !Ours(o.Data) {
 		return errors.New(Name + " is not anarchy's probe; remove it by hand")
 	}
 	if err := c.Delete(ctx, coll, Name, o.ETag); err != nil && !errors.Is(err, caldav.ErrNotFound) {

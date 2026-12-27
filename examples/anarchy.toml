@@ -13,8 +13,8 @@ trusted_proxy = false                        # reserved for per-IP limits, not b
 video_hosts = ["meet.example.org"]           # hosts allowed in video_url_template
 
 [radicale]
-url = "http://127.0.0.1:5232"                # https, or http to a loopback address
-users_file = "/etc/radicale/users"
+url = "http://127.0.0.1:5232"                # a loopback address: the root helper (tenant add, check) reaches no other
+users_file = "/etc/radicale/users"           # bcrypt lines; see examples/README.md, Radicale
 
 [smtp]
 host = "smtp.example.org"

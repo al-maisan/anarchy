@@ -4,6 +4,7 @@ package provision
 
 import (
 	"bytes"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"os"
@@ -16,12 +17,21 @@ import (
 	"github.com/al-maisan/anarchy/internal/config"
 	"github.com/al-maisan/anarchy/internal/core"
 	"github.com/al-maisan/anarchy/internal/slots"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
-// byteReader gives the bytes, then fails.
-type byteReader struct{ b []byte }
+// byteReader gives the bytes, then crypto/rand's when more is set, else
+// fails.
+type byteReader struct {
+	b    []byte
+	more bool
+}
 
 func (r *byteReader) Read(p []byte) (int, error) {
+	if len(r.b) == 0 && r.more {
+		return rand.Read(p)
+	}
 	if len(r.b) == 0 {
 		return 0, errors.New("no more random bytes")
 	}
@@ -39,28 +49,53 @@ func draw(s string) []byte {
 	return b
 }
 
-const goodUsers = "# Radicale users\n\nanna-k7q2x9:$2y$05$x\nsvc_anna-k7q2x9:$2y$05$y\noperator_1:$2y$05$z\n"
+// Passwords of the users the test env starts with.
+const (
+	annaPass = "annaannaannaannaannaannaannaanna"
+	svcPass  = "svcsvcsvcsvcsvcsvcsvcsvcsvcsvcsv"
+	opPass   = "opopopopopopopopopopopopopopopop"
+	prbPass  = "prbprbprbprbprbprbprbprbprbprbpr"
+)
 
-// testEnv is an /etc/anarchy with the example main config, the users file
-// and a list with tenant anna-k7q2x9.
+func hashOf(t *testing.T, p string) string {
+	h, err := bcrypt.GenerateFromPassword([]byte(p), bcrypt.MinCost)
+	must(t, err)
+	return string(h)
+}
+
+// testEnv is an /etc/anarchy with the example main config pointing to a
+// fake Radicale, its users file, a list with tenant anna-k7q2x9 (its
+// collections and service password), the operator's user operator_1, and
+// the probe user with its credential.
 func testEnv(t *testing.T) (*Env, *bytes.Buffer) {
+	e, out, _ := testEnvF(t)
+	return e, out
+}
+
+func testEnvF(t *testing.T) (*Env, *bytes.Buffer, *fakeRadicale) {
 	t.Helper()
 	root := t.TempDir()
 	etc := filepath.Join(root, "etc")
-	if err := os.MkdirAll(filepath.Join(etc, "tenants"), 0o750); err != nil {
-		t.Fatal(err)
+	for _, d := range []string{filepath.Join(etc, "tenants"), filepath.Join(etc, "credentials", "radicale")} {
+		must(t, os.MkdirAll(d, 0o750))
 	}
 	main, err := os.ReadFile("../../examples/anarchy.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
+	must(t, err)
 	users := filepath.Join(root, "users")
+	f := newFake(t, users)
 	m := strings.Replace(string(main), `users_file = "/etc/radicale/users"`, `users_file = "`+users+`"`, 1)
-	if m == string(main) {
-		t.Fatal("users_file not found in the example")
+	m = strings.Replace(m, `url = "http://127.0.0.1:5232"`, `url = "`+f.srv.URL+`"`, 1)
+	if !strings.Contains(m, users) || !strings.Contains(m, f.srv.URL) {
+		t.Fatal("users_file or url not found in the example")
 	}
 	must(t, os.WriteFile(filepath.Join(etc, "anarchy.toml"), []byte(m), 0o600))
-	must(t, os.WriteFile(users, []byte(goodUsers), 0o600))
+	must(t, os.WriteFile(users, []byte("# Radicale users\n\nanna-k7q2x9:"+hashOf(t, annaPass)+"\nsvc_anna-k7q2x9:"+hashOf(t, svcPass)+
+		"\noperator_1:"+hashOf(t, opPass)+"\nanarchy_probe:"+hashOf(t, prbPass)+"\n"), 0o640))
+	must(t, os.WriteFile(filepath.Join(etc, "credentials", "radicale", "svc_anna-k7q2x9"), []byte(svcPass+"\n"), 0o600))
+	must(t, os.WriteFile(filepath.Join(etc, "credentials", "probe"), []byte(prbPass+"\n"), 0o600))
+	for _, c := range []string{"anna-k7q2x9", "anna-k7q2x9/calendar", "anna-k7q2x9/bookings", "operator_1", "operator_1/calendar", "operator_1/Work.cal", "anarchy_probe"} {
+		f.colls[c] = true
+	}
 	l := &config.TenantList{V: 1, Tenants: []config.ListEntry{{Name: "anna-k7q2x9", Status: config.StatusActive,
 		RadicaleUser: "anna-k7q2x9", AccountManaged: true, BusyCollection: "anna-k7q2x9/calendar"}}, Deleted: []string{"old-a1b2c3"}}
 	b, err := l.Marshal()
@@ -69,8 +104,13 @@ func testEnv(t *testing.T) (*Env, *bytes.Buffer) {
 	tf, err := os.ReadFile("../../examples/tenant.example.toml")
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(etc, "tenants", "anna-k7q2x9.toml"), tf, 0o640))
-	out := &bytes.Buffer{}
-	return &Env{Etc: etc, Gid: os.Getgid(), Rand: &byteReader{draw("bcd234")}, Out: out}, out
+	out, log := &bytes.Buffer{}, &bytes.Buffer{}
+	t.Cleanup(func() {
+		if t.Failed() && log.Len() > 0 {
+			t.Logf("log: %s", log)
+		}
+	})
+	return &Env{Etc: etc, Gid: os.Getgid(), Rand: &byteReader{b: draw("bcd234"), more: true}, Out: out, Log: log}, out, f
 }
 
 func must(t *testing.T, err error) {
@@ -124,7 +164,7 @@ func loadList(t *testing.T, e *Env) *config.TenantList {
 func TestAddManaged(t *testing.T) {
 	e, out := testEnv(t)
 	// Bytes 252..255 would bias the draw: they are skipped.
-	e.Rand = &byteReader{append([]byte{252, 255}, draw("bcd234")...)}
+	e.Rand = &byteReader{b: append([]byte{252, 255}, draw("bcd234")...), more: true}
 	must(t, e.Add("ben", "", ""))
 	l := loadList(t, e)
 	got := l.Entry("ben-bcd234")
@@ -192,27 +232,79 @@ func TestNewTenantNoSlots(t *testing.T) {
 	t.Fatal("tenant not loaded")
 }
 
+// An existing user with its own calendar: the first try fails until the
+// two printed rules are in the rights file (the service user cannot read
+// the calendar); the users file is put back. With the rules, --resume
+// finishes: the svc_ line and password are made, the user's own line is
+// untouched, bookings is made.
 func TestAddExistingUser(t *testing.T) {
-	e, out := testEnv(t)
-	must(t, e.Add("op", "operator_1", "operator_1/Work.cal"))
-	got := loadList(t, e).Entry("op-bcd234")
-	want := config.ListEntry{Name: "op-bcd234", Status: config.StatusActive, RadicaleUser: "operator_1", BusyCollection: "operator_1/Work.cal"}
-	if got == nil || *got != want {
-		t.Fatalf("entry %+v", got)
+	e, out, f := testEnvF(t)
+	users := e.usersPath(t)
+	before, _ := os.ReadFile(users)
+	err := e.Add("op", "operator_1", "operator_1/Work.cal")
+	if err == nil || !strings.Contains(err.Error(), "the service user must read the busy calendar") || !strings.Contains(err.Error(), "--resume") {
+		t.Fatalf("without the rules: %v", err)
+	}
+	if after, _ := os.ReadFile(users); string(after) != string(before) {
+		t.Error("the users file was not put back")
+	}
+	if !strings.Contains(e.Log.(*bytes.Buffer).String(), "alert users_file: test login failed; the old users file is back") {
+		t.Errorf("no alert: %s", e.Log)
+	}
+	if g := loadList(t, e).Entry("op-bcd234"); g == nil || g.Status != config.StatusAdding {
+		t.Fatalf("entry %+v", g)
 	}
 	o := out.String()
-	for _, w := range []string{"Radicale user: operator_1 (existing", "[svc-calendar-operator_1]\nuser: svc_operator_1\ncollection: operator_1/Work\\.cal\npermissions: r\n",
+	for _, w := range []string{"[svc-calendar-operator_1]\nuser: svc_operator_1\ncollection: operator_1/Work\\.cal\npermissions: r\n",
 		"[svc-no-calendar-operator_1]\nuser: svc_operator_1\ncollection: operator_1/calendar\npermissions:\n"} {
 		if !strings.Contains(o, w) {
 			t.Errorf("output lacks %q:\n%s", w, o)
 		}
 	}
+	f.rights = func(user, coll string) (string, bool) { // the two rules, before rule 1
+		if user == "svc_operator_1" && coll == "operator_1/Work.cal" {
+			return "r", true
+		}
+		return "", user == "svc_operator_1" && coll == "operator_1/calendar"
+	}
+	out.Reset()
+	must(t, e.Resume("op-bcd234"))
+	want := config.ListEntry{Name: "op-bcd234", Status: config.StatusActive, RadicaleUser: "operator_1", BusyCollection: "operator_1/Work.cal"}
+	if got := loadList(t, e).Entry("op-bcd234"); got == nil || *got != want {
+		t.Fatalf("entry %+v", got)
+	}
+	after, _ := os.ReadFile(users)
+	if !strings.Contains(string(after), "\noperator_1:"+lineHash(string(before), "operator_1")+"\n") {
+		t.Error("the existing user's line changed")
+	}
+	pw, err := os.ReadFile(e.svcCred("operator_1"))
+	must(t, err)
+	if !bcryptOK(lineHash(string(after), "svc_operator_1"), strings.TrimSuffix(string(pw), "\n")) || !f.has("operator_1/bookings") {
+		t.Error("service user or bookings not made")
+	}
+	if o := out.String(); !strings.Contains(o, "Radicale user: operator_1 (existing, its password unchanged)") || strings.Contains(o, "password (shown") {
+		t.Errorf("output %q", o)
+	}
 	// Without --calendar: <user>/calendar, no rules to add.
 	e2, out2 := testEnv(t)
 	must(t, e2.Add("op", "operator_1", ""))
-	if g := loadList(t, e2).Entry("op-bcd234"); g == nil || g.BusyCollection != "operator_1/calendar" || strings.Contains(out2.String(), "rights file") {
+	if g := loadList(t, e2).Entry("op-bcd234"); g == nil || g.BusyCollection != "operator_1/calendar" || g.Status != config.StatusActive || strings.Contains(out2.String(), "rights file") {
 		t.Errorf("default calendar: %+v %s", g, out2.String())
 	}
+}
+
+// lineHash is the hash of login's line in a users file.
+func lineHash(users, login string) string {
+	for _, l := range strings.Split(users, "\n") {
+		if u, h, ok := strings.Cut(l, ":"); ok && u == login {
+			return h
+		}
+	}
+	return ""
+}
+
+func bcryptOK(hash, pass string) bool {
+	return hash != "" && bcrypt.CompareHashAndPassword([]byte(hash), []byte(pass)) == nil
 }
 
 // Every refusal of add, each with its rule; none writes anything.
@@ -290,14 +382,14 @@ func TestAddRefused(t *testing.T) {
 				}
 				must(t, e.writeList(l))
 			}},
-		"lock held": {base: "ben", want: "another tenant command is running",
+		"lock held": {base: "ben", want: "another tenant command is still running",
 			prep: func(t *testing.T, e *Env) {
 				unlock, err := core.Lock(filepath.Join(e.Etc, "provision.lock"))
 				must(t, err)
 				t.Cleanup(unlock)
 			}},
 		"no free name": {base: "anna", want: "no free name for anna in 10 tries",
-			prep: func(t *testing.T, e *Env) { e.Rand = &byteReader{bytes.Repeat(draw("k7q2x9"), nameTries)} }},
+			prep: func(t *testing.T, e *Env) { e.Rand = &byteReader{b: bytes.Repeat(draw("k7q2x9"), nameTries)} }},
 		"random fails": {base: "ben", want: "random",
 			prep: func(t *testing.T, e *Env) { e.Rand = &byteReader{} }},
 	}
@@ -340,9 +432,9 @@ func TestAddTakenNames(t *testing.T) {
 	// svc_ben-aaaaa2 must be a tenant's service user, else the svc_ rule
 	// refuses the whole add: it is the service user of tenant x-aaaaa2.
 	l = loadList(t, e)
-	l.Tenants = append(l.Tenants, config.ListEntry{Name: "x-aaaaa2", Status: config.StatusActive, RadicaleUser: "ben-aaaaa2", BusyCollection: "ben-aaaaa2/calendar"})
+	l.Tenants = append(l.Tenants, config.ListEntry{Name: "x-aaaaa2", Status: config.StatusAdding, RadicaleUser: "ben-aaaaa2", BusyCollection: "ben-aaaaa2/calendar"})
 	must(t, e.writeList(l))
-	e.Rand = &byteReader{draw("aaaaa1aaaaa2aaaaa3aaaaa4aaaaa5aaaaa6")}
+	e.Rand = &byteReader{b: draw("aaaaa1aaaaa2aaaaa3aaaaa4aaaaa5aaaaa6"), more: true}
 	must(t, e.Add("ben", "", ""))
 	if loadList(t, e).Entry("ben-aaaaa6") == nil {
 		t.Errorf("list %+v", loadList(t, e))
@@ -362,7 +454,7 @@ func TestAddKnownServiceLine(t *testing.T) {
 	if err := e.Add("dora", "dora_1", ""); err == nil || !strings.Contains(err.Error(), `login "svc_operator_1" starts with svc_`) {
 		t.Errorf("other existing user with svc_operator_1 in the file: %v", err)
 	}
-	e.Rand = &byteReader{draw("eee111")}
+	e.Rand = &byteReader{b: draw("eee111"), more: true}
 	must(t, e.Add("op", "operator_1", ""))
 	if loadList(t, e).Entry("op-eee111") == nil {
 		t.Error("not added")
@@ -434,7 +526,7 @@ func TestSetRefused(t *testing.T) {
 					must(t, os.WriteFile(e.file(n), nil, 0o640))
 				}
 			}},
-		"lock held": {in: good, want: "another tenant command is running",
+		"lock held": {in: good, want: "another tenant command is still running",
 			prep: func(t *testing.T, e *Env) {
 				unlock, err := core.Lock(filepath.Join(e.Etc, "provision.lock"))
 				must(t, err)

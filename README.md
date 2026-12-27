@@ -66,16 +66,12 @@ Not built yet. The design describes all of these; do not rely on any of
 them:
 
 - The tenant commands `delete`, `export`, `reset-password` and
-  `reissue-service` ([#30]), and the Radicale account steps of
-  `tenant add` ([#26]): until then root makes the Radicale users and the
-  service password by hand, see
-  [`examples/README.md`](examples/README.md#adding-a-page).
+  `reissue-service` ([#30]).
 - The guard for a changed sender address, and `check` listing old sender
   addresses ([#35]). **Do not change the sender address (`smtp`
   `sender`) while future bookings exist**: calendar updates for those
   bookings break, and nothing stops you.
-- The check that the state quotas fit the state filesystem ([#129]), and
-  the check that Radicale's users file exists ([#26]).
+- The check that the state quotas fit the state filesystem ([#129]).
 - The alert sender, the status file, the daily summary and the heartbeat
   ([#32], [#33]). Core only writes `alert …` lines to its log and
   pauses pages. Until then watch core's journal for lines with `alert`,
@@ -146,7 +142,7 @@ The single targets:
 | `make repro` | two builds must be byte-identical |
 | `make secrets` | gitleaks over the git history |
 | `make examples` | the deployment examples |
-| `make radicale` | integration tests against a throwaway Radicale 3.5.3 with the shipped rights file. In CI, `CLI_SANDBOX=1` then installs the examples on the runner and runs `anarchyctl tenant add` / `set` / `show`, `check` and `tenant pause` / `resume` as root under the full sandbox |
+| `make radicale` | integration tests against a throwaway Radicale 3.5.3 with the shipped rights file. In CI, `CLI_SANDBOX=1` then installs the examples on the runner and runs `anarchyctl tenant add` (an existing user and a new account) / `set` / `show`, `check` with the live probe and `tenant pause` / `resume` as root under the full sandbox |
 
 Not part of `make ci`: `make go-version` (fails when a newer Go patch
 release of the pinned toolchain is out; `deps.yml` runs it every 6 hours), `make web`
@@ -179,9 +175,14 @@ Radicale rights file, and a table that says where each file goes.
   `anarchyctl <subcommand>` (in `examples/scripts/`), which runs it as the
   `anarchy-core` user. `anarchyctl tenant add`, `show` and `set` run the
   root helper `anarchy-provision` instead, in its own sandbox: it is the only
-  writer of the tenant list and the tenant files.
-- `anarchyctl check` reads the whole configuration and tests each
-  tenant's calendar access. Run it after every change.
+  writer of Radicale's users file, the tenant list and the tenant files.
+  `tenant add` makes the Radicale accounts, collections and passwords
+  itself (Radicale must check bcrypt lines, see
+  [`examples/README.md`](examples/README.md#radicale)).
+- `anarchyctl check` first runs the helper's live probe of Radicale's
+  rights (a probe user must get 403 on what is not its own), then reads
+  the whole configuration and tests each tenant's calendar access. Run it
+  after every change.
 
 ## Configuration
 
@@ -263,7 +264,6 @@ Contributions: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 Copyright (C) 2026 Muharem Hrnjadovic
 
-[#26]: https://github.com/al-maisan/anarchy/issues/26
 [#27]: https://github.com/al-maisan/anarchy/issues/27
 [#28]: https://github.com/al-maisan/anarchy/issues/28
 [#30]: https://github.com/al-maisan/anarchy/issues/30

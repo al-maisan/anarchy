@@ -7,8 +7,13 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/al-maisan/anarchy/internal/provision"
 )
 
 // Bad command lines are refused with the usage before anything else;
@@ -39,6 +44,13 @@ func TestRunRefused(t *testing.T) {
 		{[]string{"tenant", "add", "ben", "--calendar", "op_1/c"}, exitUsage, "usage:"},
 		{[]string{"tenant", "add", "ben", "--calendar", "op_1/c", "--calendar", "op_1/d", "--existing-user", "op_1"}, exitUsage, "usage:"},
 		{[]string{"tenant", "add", "ben", "--remove-account", "x"}, exitUsage, "usage:"},
+		{[]string{"probe", "x"}, exitUsage, "usage:"},
+		{[]string{"tenant", "probe"}, exitUsage, "usage:"},
+		{[]string{"tenant", "add", "ben-a1b2c3", "--resume", "x"}, exitUsage, "usage:"},
+		{[]string{"tenant", "add", "ben-a1b2c3", "--resume", "--existing-user", "op_1"}, exitUsage, "usage:"},
+		{[]string{"tenant", "add", "ben-a1b2c3", "--Resume"}, exitUsage, "usage:"},
+		{[]string{"probe"}, exitUser, "run as root"},
+		{[]string{"tenant", "add", "ben-a1b2c3", "--resume"}, exitUser, "run as root"},
 		{[]string{"tenant", "add", "ben"}, exitUser, "run as root"},
 		{[]string{"tenant", "show", "ben"}, exitUser, "run as root"},
 		{[]string{"tenant", "set", "ben"}, exitUser, "run as root"},
@@ -54,7 +66,7 @@ func TestRunRefused(t *testing.T) {
 	for _, env := range []string{"", "anarchy-cli", "anarchy-provision "} {
 		t.Setenv("ANARCHY_UNIT", env)
 		var out, errb bytes.Buffer
-		if code := run([]string{"tenant", "show", "ben"}, nil, &out, &errb); code != exitUser || !strings.Contains(errb.String(), "unit anarchy-provision.service with its drop-in") {
+		if code := run([]string{"tenant", "show", "ben"}, nil, &out, &errb); code != exitUser || !strings.Contains(errb.String(), "unit anarchy-provision-<pid>.service with its drop-in") {
 			t.Errorf("marker %q: exit %d, stderr %q", env, code, errb.String())
 		}
 	}
@@ -106,5 +118,22 @@ func TestAddFlags(t *testing.T) {
 		if ok != c.ok || ok && (u != c.user || cal != c.cal) {
 			t.Errorf("%q: %q %q %v", c.in, u, cal, ok)
 		}
+	}
+}
+
+// A run that waited for the lock as long as allowed still has its whole
+// CalDAV budget before the unit's RuntimeMaxSec (examples/scripts/anarchyctl).
+func TestLockWaitFitsUnit(t *testing.T) {
+	b, err := os.ReadFile("../../examples/scripts/anarchyctl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`RuntimeMaxSec=(\d+)min`).FindSubmatch(b)
+	if m == nil {
+		t.Fatal("anarchyctl sets no RuntimeMaxSec=<n>min")
+	}
+	n, _ := strconv.Atoi(string(m[1]))
+	if lockWait+provision.RunLimit >= time.Duration(n)*time.Minute {
+		t.Errorf("lockWait %v + RunLimit %v is not under RuntimeMaxSec %dmin", lockWait, provision.RunLimit, n)
 	}
 }

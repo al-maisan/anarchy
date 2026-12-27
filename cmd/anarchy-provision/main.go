@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 // Command anarchy-provision is anarchy's root helper (design 2, 3.17): the
-// tenant commands that write the root-owned tenant list and tenant files.
+// tenant commands that write the root-owned tenant list, tenant files and
+// credentials and Radicale's users file, and the live probe.
 // anarchyctl starts it as root in its own sandbox (unit
-// anarchy-provision.service, examples/systemd); it refuses any other user.
+// anarchy-provision-<pid>.service, examples/systemd); it refuses any other user.
 //
 //	anarchy-provision tenant add <name> [--existing-user <user> [--calendar <user>/<collection>]]
+//	anarchy-provision tenant add <full name> --resume
 //	anarchy-provision tenant show <name>
 //	anarchy-provision tenant set <name>    (the new tenant file on stdin)
+//	anarchy-provision probe                (the live probe; anarchyctl check runs it)
 package main
 
 import (
@@ -17,6 +20,7 @@ import (
 	"os"
 	"os/user"
 	"strconv"
+	"time"
 
 	"github.com/al-maisan/anarchy/internal/provision"
 )
@@ -32,7 +36,10 @@ const (
 var (
 	etcDir  = "/etc/anarchy"
 	geteuid = os.Geteuid
-	getenv  = os.Getenv
+	// lockWait + provision.RunLimit stays under the unit's RuntimeMaxSec=10min
+	// (examples/scripts/anarchyctl), so a late waiter is not killed mid-run.
+	lockWait = 4 * time.Minute
+	getenv   = os.Getenv
 	// coreGid is the group of anarchy-core, which reads the files written.
 	coreGid = func() (int, error) {
 		g, err := user.LookupGroup("anarchy-core")
@@ -44,21 +51,32 @@ var (
 )
 
 const usage = `usage: anarchy-provision tenant add <name> [--existing-user <user> [--calendar <user>/<collection>]]
+       anarchy-provision tenant add <full name> --resume
        anarchy-provision tenant show <name>
-       anarchy-provision tenant set <name> < file`
+       anarchy-provision tenant set <name> < file
+       anarchy-provision probe`
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if len(args) < 3 || args[0] != "tenant" {
+	var verb, name string
+	var rest []string
+	switch {
+	case len(args) == 1 && args[0] == "probe":
+		verb = "probe"
+	case len(args) >= 3 && args[0] == "tenant":
+		verb, name, rest = args[1], args[2], args[3:]
+	default:
 		fmt.Fprintln(stderr, usage)
 		return exitUsage
 	}
-	verb, name, rest := args[1], args[2], args[3:]
 	var ruser, calendar string
 	switch {
+	case verb == "probe":
+	case verb == "add" && len(rest) == 1 && rest[0] == "--resume":
+		verb = "resume"
 	case verb == "add":
 		var ok bool
 		if ruser, calendar, ok = addFlags(rest); !ok {
@@ -73,7 +91,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// The marker comes from the unit's drop-in: without the drop-in there
 	// is no sandbox, so the helper fails closed.
 	if geteuid() != 0 || getenv("ANARCHY_UNIT") != "anarchy-provision" {
-		fmt.Fprintln(stderr, "anarchy-provision: run as root, through anarchyctl (unit anarchy-provision.service with its drop-in)")
+		fmt.Fprintln(stderr, "anarchy-provision: run as root, through anarchyctl (unit anarchy-provision-<pid>.service with its drop-in)")
 		return exitUser
 	}
 	gid, err := coreGid()
@@ -81,8 +99,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "anarchy-provision: group anarchy-core:", err)
 		return exitFail
 	}
-	e := &provision.Env{Etc: etcDir, Gid: gid, Rand: rand.Reader, Out: stdout}
+	e := &provision.Env{Etc: etcDir, Gid: gid, Rand: rand.Reader, Out: stdout, Log: stderr, LockWait: lockWait}
 	switch verb {
+	case "probe":
+		err = e.Probe()
+	case "resume":
+		err = e.Resume(name)
 	case "add":
 		err = e.Add(name, ruser, calendar)
 	case "show":
@@ -91,7 +113,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = e.Set(name, stdin)
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "anarchy-provision: tenant %s: %v\n", verb, err)
+		label := map[string]string{"probe": "probe", "resume": "tenant add --resume"}[verb]
+		if label == "" {
+			label = "tenant " + verb
+		}
+		fmt.Fprintf(stderr, "anarchy-provision: %s: %v\n", label, err)
 		return exitFail
 	}
 	return exitOK

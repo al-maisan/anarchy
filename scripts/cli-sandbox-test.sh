@@ -5,13 +5,17 @@
 # examples on this host (users, directories, nft table, units with the
 # shared drop-in, anarchyctl, a config and credentials for one synthetic
 # tenant) and runs `anarchyctl check` as root against the Radicale of
-# scripts/radicale-test.sh, which calls this with ANARCHY_RADICALE_URL and
-# ANARCHY_RADICALE_PASSWORD set. Checks: tenant add (as an existing
-# Radicale user), set and show run as the root helper in its sandbox, the
-# files are root's with group anarchy-core, an unknown svc_ line and an
-# out-of-range value are refused and write nothing, and core can write
-# neither the tenant list nor a tenant file; check passes and leaves nothing in
-# the bookings collection; tenant pause and resume set and clear the
+# scripts/radicale-test.sh, which calls this with ANARCHY_RADICALE_URL,
+# ANARCHY_RADICALE_PASSWORD and ANARCHY_RADICALE_USERS (/etc/radicale/users,
+# the file that Radicale reads) set. Checks: tenant add (an existing
+# Radicale user, and a new account whose printed password logs in), set
+# and show run as the root helper in its sandbox; add writes the users
+# lines (owner and mode kept), the bookings collection and the root-only
+# passwords; the files are root's with group anarchy-core; an unknown svc_
+# line and an out-of-range value are refused and write nothing; core can
+# write neither the tenant list nor a tenant file; check runs the live
+# probe first, fails when it fails, passes and leaves nothing in the
+# bookings collection; tenant pause and resume set and clear the
 # manual pause; migrate upgrades request files as v0.1.0 and v0.2.0 wrote
 # them, its copies only in the copy place (design 3.5, #133); nothing in
 # the state is root's; the binary run
@@ -35,24 +39,24 @@ for p in /etc/anarchy /etc/nftables-anarchy.nft; do
 	[ ! -e "$p" ] || fail "$p exists"
 done
 [ -x bin/anarchy ] && [ -x bin/anarchy-provision ] || fail "bin/anarchy or bin/anarchy-provision is missing (make build)"
-url=${ANARCHY_RADICALE_URL:?} pw=${ANARCHY_RADICALE_PASSWORD:?}
+url=${ANARCHY_RADICALE_URL:?} pw=${ANARCHY_RADICALE_PASSWORD:?} users=${ANARCHY_RADICALE_USERS:?}
+[ "$users" = /etc/radicale/users ] || fail "want ANARCHY_RADICALE_USERS=/etc/radicale/users (the helper's sandbox writes only there)"
 port=$(printf '%s\n' "$url" | sed -n 's|^http://127\.0\.0\.1:\([0-9][0-9]*\)$|\1|p')
 [ -n "$port" ] || fail "want ANARCHY_RADICALE_URL=http://127.0.0.1:<port>"
 tenant=erik-q8w3e5 # the Radicale user; synthetic, shares no collection with the Go tests
 svc=svc_$tenant
 ex=examples
 
-# Radicale: the tenant makes its calendar (and home), the service user its
-# bookings collection (design 3.17). Passwords go to curl on stdin.
-dav() { # dav <user> <method> <path> [curl args]: prints the HTTP code
-	u=$1 m=$2 p=$3
-	shift 3
-	printf 'user = "%s:%s"\n' "$u" "$pw" | curl -s -m 10 -K - -o "$out" -w '%{http_code}' -X "$m" "$@" "$url/$p"
+# Radicale: the existing user makes its calendar (and home); the helper
+# makes the bookings collection (design 3.17). Passwords go to curl on stdin.
+dav() { # dav <user> <password> <method> <path> [curl args]: prints the HTTP code
+	u=$1 p=$2 m=$3 c=$4
+	shift 4
+	printf 'user = "%s:%s"\n' "$u" "$p" | curl -s -m 10 -K - -o "$out" -w '%{http_code}' -X "$m" "$@" "$url/$c"
 }
 out=$(mktemp)
 trap 'rm -f -- "$out"' EXIT
-[ "$(dav "$tenant" MKCALENDAR "$tenant/calendar/")" = 201 ] || fail "MKCALENDAR calendar"
-[ "$(dav "$svc" MKCALENDAR "$tenant/bookings/")" = 201 ] || fail "MKCALENDAR bookings"
+[ "$(dav "$tenant" "$pw" MKCALENDAR "$tenant/calendar/")" = 201 ] || fail "MKCALENDAR calendar"
 
 # expect <exit> <stderr part> <what>: checks $code and $err.
 expect() {
@@ -85,7 +89,7 @@ sudo install -D -m 0644 "$ex/systemd/anarchy-core.service" /etc/systemd/system/a
 sudo install -D -m 0644 "$ex/systemd/anarchy-core.service.d/shared.conf" /etc/systemd/system/anarchy-core.service.d/shared.conf
 sudo mkdir -p /etc/systemd/system/anarchy-cli.service.d
 sudo ln -s ../anarchy-core.service.d/shared.conf /etc/systemd/system/anarchy-cli.service.d/shared.conf
-sudo install -D -m 0644 "$ex/systemd/anarchy-provision.service.d/sandbox.conf" /etc/systemd/system/anarchy-provision.service.d/sandbox.conf
+sudo install -D -m 0644 "$ex/systemd/anarchy-provision-.service.d/sandbox.conf" /etc/systemd/system/anarchy-provision-.service.d/sandbox.conf
 sudo systemctl daemon-reload
 
 sed -e "s|^url = \"http://127.0.0.1:5232\"|url = \"$url\"|" -e 's|^# source_url = |source_url = |' "$ex/anarchy.toml" |
@@ -96,31 +100,60 @@ key /etc/anarchy/credentials/nomail.key
 key /etc/anarchy/credentials/sync.key
 echo user | put 0600 root:root /etc/anarchy/credentials/smtp.user
 head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' | put 0600 root:root /etc/anarchy/credentials/smtp.password
-printf '%s\n' "$pw" | put 0600 root:root "/etc/anarchy/credentials/radicale/$svc"
 
-# The tenant, as root through anarchyctl and the root helper (#25). The
-# users file (the helper only reads it) first holds an svc_ line of no
-# tenant: add is refused with that rule and writes nothing. Radicale's
-# test users file is elsewhere; this one only has to name the users.
-sudo install -d -m 0755 /etc/radicale
-printf '%s:x\nsvc_ghost:x\n' "$tenant" | put 0640 root:root /etc/radicale/users
+# The tenants, as root through anarchyctl and the root helper (#25, #26),
+# on the users file Radicale reads. Its Go-test lines (svc_ lines of no
+# tenant among them) are replaced by the operator's bcrypt line, the
+# existing user and one svc_ line of no tenant: add is refused with that
+# rule and writes nothing, not even the probe user. Root rewrites the file
+# in place, so it stays Radicale's user's 0600.
+[ "$(stat -c '%U:%G %a' /etc/radicale)" = "root:root 755" ] || fail "/etc/radicale: $(stat -c '%U:%G %a' /etc/radicale), want root:root 755"
+own=$(sudo stat -c '%U:%G %a' "$users")
+op=$(sudo grep '^op-r4t6y8:' "$users")
+setusers() { printf '%s\n' "$op" "$@" | sudo sh -c 'cat >"$1"' _ "$users"; }
+setusers "$tenant:$pw" 'svc_ghost:x'
+before=$(sudo sha256sum "$users")
 code=0
 err=$(sudo /usr/local/sbin/anarchyctl tenant add erik --existing-user "$tenant" 2>&1) || code=$?
 expect 1 'login "svc_ghost" starts with svc_ but is not the service user of a tenant' "tenant add with an unknown svc_ line"
 ! sudo test -e /etc/anarchy/tenants.list || fail "a refused tenant add wrote the tenant list"
-[ -z "$(sudo find /etc/anarchy/tenants -type f)" ] || fail "a refused tenant add wrote a tenant file"
-printf '%s:x\n' "$tenant" | put 0640 root:root /etc/radicale/users
+[ -z "$(sudo find /etc/anarchy/tenants /etc/anarchy/credentials -type f ! -path '*/master/*' ! -name '*.key' ! -name 'smtp.*')" ] || fail "a refused tenant add wrote a file"
+[ "$before" = "$(sudo sha256sum "$users")" ] || fail "a refused tenant add changed the users file"
+setusers "$tenant:$pw"
 log=$(sudo /usr/local/sbin/anarchyctl tenant add erik --existing-user "$tenant" 2>&1) || fail "tenant add: $log"
 name=$(printf '%s\n' "$log" | sed -n 's/^anarchy-provision: tenant \(erik-[a-z0-9]\{6\}\) added; .*/\1/p')
 [ -n "$name" ] || fail "tenant add printed no name: $log"
-for f in /etc/anarchy/tenants.list "/etc/anarchy/tenants/$name.toml"; do
+printf '%s\n' "$log" | grep -qxF "  Radicale user: $tenant (existing, its password unchanged); service user $svc made" || fail "tenant add: $log"
+# A new account: its password is printed once and logs in; its calendar
+# is there.
+log=$(sudo /usr/local/sbin/anarchyctl tenant add nora 2>&1) || fail "tenant add (new account): $log"
+nora=$(printf '%s\n' "$log" | sed -n 's/^anarchy-provision: tenant \(nora-[a-z0-9]\{6\}\) added; .*/\1/p')
+npw=$(printf '%s\n' "$log" | sed -n "s/^  Radicale user: $nora, password (shown only now; hand it to the tenant): \([A-Za-z0-9]\{32\}\)\$/\1/p")
+[ -n "$nora" ] && [ -n "$npw" ] || fail "tenant add (new account) printed no name or password: $log"
+[ "$(dav "$nora" "$npw" PROPFIND "$nora/calendar/" -H 'Depth: 0')" = 207 ] || fail "the new account cannot read its calendar"
+[ "$(dav "$nora" x PROPFIND "$nora/calendar/" -H 'Depth: 0')" = 401 ] || fail "the new account logs in with a wrong password"
+# The users file: same owner and mode, bcrypt lines of the helper, the
+# existing user's line as it was, no copy left behind.
+[ "$(sudo stat -c '%U:%G %a' "$users")" = "$own" ] || fail "users file: $(sudo stat -c '%U:%G %a' "$users"), was $own"
+for u in "$svc" "$nora" "svc_$nora" anarchy_probe; do
+	sudo grep -q "^$u:\\\$2a\\\$10\\\$" "$users" || fail "users file: no bcrypt line of $u"
+done
+sudo grep -qxF "$tenant:$pw" "$users" || fail "users file: the existing user's line changed"
+[ "$(sudo find /etc/radicale -mindepth 1)" = "$users" ] || fail "/etc/radicale holds more than the users file: $(sudo find /etc/radicale)"
+for f in "/etc/anarchy/credentials/radicale/$svc" "/etc/anarchy/credentials/radicale/svc_$nora" /etc/anarchy/credentials/probe; do
+	[ "$(sudo stat -c '%U:%G %a' "$f")" = "root:root 600" ] || fail "$f: $(sudo stat -c '%U:%G %a' "$f")"
+done
+spw=$(sudo cat "/etc/anarchy/credentials/radicale/$svc")
+[ "$(dav "$svc" "$spw" PROPFIND "$tenant/bookings/" -H 'Depth: 0')" = 207 ] || fail "the helper made no bookings collection"
+for f in /etc/anarchy/tenants.list "/etc/anarchy/tenants/$name.toml" "/etc/anarchy/tenants/$nora.toml"; do
 	[ "$(sudo stat -c '%U:%G %a' "$f")" = "root:anarchy-core 640" ] || fail "$f: $(sudo stat -c '%U:%G %a' "$f")"
 done
-printf '%s:x\n%s:x\n' "$tenant" "$svc" | put 0640 root:root /etc/radicale/users
 # shellcheck disable=SC2024 # the example is the runner's; sudo passes stdin on
 log=$(sudo /usr/local/sbin/anarchyctl tenant set "$name" <"$ex/tenant.example.toml" 2>&1) || fail "tenant set: $log"
 printf '%s\n' "$log" | grep -qF "tenant $name: settings written" || fail "tenant set: $log"
 sudo cmp -s "$ex/tenant.example.toml" "/etc/anarchy/tenants/$name.toml" || fail "tenant set: the file is not what was given"
+# shellcheck disable=SC2024 # the example is the runner's; sudo passes stdin on
+log=$(sudo /usr/local/sbin/anarchyctl tenant set "$nora" <"$ex/tenant.example.toml" 2>&1) || fail "tenant set (new account): $log"
 code=0
 err=$({ echo 'slot_length = "7m"' && cat "$ex/tenant.example.toml"; } | sudo /usr/local/sbin/anarchyctl tenant set "$name" 2>&1) || code=$?
 expect 1 'slot_length: 7m0s is outside' "tenant set with an out-of-range value"
@@ -142,17 +175,27 @@ out2=$(sudo -u anarchy-core /bin/sh -c "$try" 2>&1) || fail "the write test as a
 [ -z "$out1$out2" ] || fail "core wrote: $out1 $out2"
 [ "$sums" = "$(sudo sha256sum /etc/anarchy/tenants.list "/etc/anarchy/tenants/$name.toml")" ] || fail "a tenant file changed"
 ! sudo test -e /etc/anarchy/tenants/new-a1b2c3.toml || fail "core made a tenant file"
-echo "cli-sandbox-test: tenant add, set and show under the helper's sandbox; core cannot write them"
+echo "cli-sandbox-test: tenant add (existing user and new account), set and show under the helper's sandbox; core cannot write them"
 
-# check, as root through anarchyctl: twice (the second run finds the first
-# one's state); the bookings collection holds nothing afterwards.
+# check, as root through anarchyctl: the live probe first, then anarchy
+# check; twice (the second run finds the first one's state); the bookings
+# collection holds nothing afterwards.
 for i in 1 2; do
 	log=$(sudo /usr/local/sbin/anarchyctl check 2>&1) || fail "check run $i: $log"
+	printf '%s\n' "$log" | grep -qx 'anarchy-provision: live probe: ok' || fail "check run $i: $log"
 	printf '%s\n' "$log" | grep -qx "anarchy check: tenant $name: ok" || fail "check run $i: $log"
-	printf '%s\n' "$log" | grep -qx 'anarchy check: ok (1 tenants)' || fail "check run $i: $log"
+	printf '%s\n' "$log" | grep -qx 'anarchy check: ok (2 tenants)' || fail "check run $i: $log"
 done
 echo "cli-sandbox-test: check passed twice under the sandbox"
-[ "$(dav "$svc" PROPFIND "$tenant/bookings/" -H 'Depth: 1')" = 207 ] || fail "PROPFIND bookings"
+# A failing probe fails check before anarchy check runs: here a service
+# user without its password.
+sudo mv "/etc/anarchy/credentials/radicale/$svc" /etc/anarchy/credentials/svc.saved
+code=0
+err=$(sudo /usr/local/sbin/anarchyctl check 2>&1) || code=$?
+sudo mv /etc/anarchy/credentials/svc.saved "/etc/anarchy/credentials/radicale/$svc"
+expect 1 "live probe: tenant $name: service password" "check with a failing probe"
+! printf '%s' "$err" | grep -qF 'anarchy check:' || fail "check ran anarchy check after a failed probe: $err"
+[ "$(dav "$svc" "$spw" PROPFIND "$tenant/bookings/" -H 'Depth: 1')" = 207 ] || fail "PROPFIND bookings"
 n=$(grep -o '<[A-Za-z]*:*response>' "$out" | wc -l)
 [ "$n" -eq 1 ] || fail "bookings holds $n entries after check, want only the collection"
 
