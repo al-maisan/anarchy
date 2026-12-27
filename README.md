@@ -88,7 +88,6 @@ them:
   `cancel --tenant`, `cancel --address` ([#28], [#30], [#32],
   [#34], [#35]). A page paused with `gone_mass` is cleared by hand
   ([`examples/README.md`](examples/README.md#clearing-gone_mass)).
-- Per-IP limits ([#27]).
 - Isolation levels 2 to 4 ([#36], [#41] to [#43]).
 - The setup script, the install guide, the incident runbook and the
   acceptance script ([#36], [#38], [#40]); signed releases
@@ -201,8 +200,9 @@ default and range.
   page; a tenant file not in it has none, and `anarchyctl check` names it.
 - An unknown key or a value out of range is refused. A broken main config
   stops core; a broken tenant file only switches that page off.
-- `trusted_proxy` and `client_ip_header` are reserved for per-IP limits,
-  which are not built yet: `trusted_proxy = true` or any header is refused.
+- Per-IP limits are off by default. To turn them on, set `trusted_proxy =
+  true` and `client_ip_header`, and make the proxy overwrite that header
+  ([`examples/README.md`](examples/README.md#per-ip-limits)).
 - Set `source_url` in the main config whenever you run changed code (AGPL
   section 13). Today core only catches a build with uncommitted changes
   or without VCS info: it does not start without `source_url`. A fork
@@ -264,7 +264,6 @@ Contributions: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 Copyright (C) 2026 Muharem Hrnjadovic
 
-[#27]: https://github.com/al-maisan/anarchy/issues/27
 [#28]: https://github.com/al-maisan/anarchy/issues/28
 [#30]: https://github.com/al-maisan/anarchy/issues/30
 [#32]: https://github.com/al-maisan/anarchy/issues/32

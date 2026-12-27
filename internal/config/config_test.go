@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/al-maisan/anarchy/internal/buildinfo"
+	"github.com/al-maisan/anarchy/internal/syncapi"
 )
 
 const baseMain = `
@@ -55,20 +56,21 @@ func edit(base string, edits ...string) string {
 	return base
 }
 
-// Per-IP limits are not built yet (#27): trusted_proxy and client_ip_header
-// are refused in every form that would turn them on; false and unset load.
-func TestTrustedProxyRefused(t *testing.T) {
-	for _, ok := range []string{"=>trusted_proxy = false", `=>client_ip_header = ""`} {
+// trusted_proxy and client_ip_header come together (design 3.1): the
+// header is set exactly when trusted_proxy is true, and is a header name.
+func TestTrustedProxy(t *testing.T) {
+	for _, ok := range []string{"=>trusted_proxy = false", `=>client_ip_header = ""`, `=>trusted_proxy = true` + "\n" + `client_ip_header = "X-Real-IP"`} {
 		if _, err := ParseMain([]byte(edit(baseMain, ok))); err != nil {
 			t.Errorf("%q: %v", ok, err)
 		}
 	}
 	for e, want := range map[string]string{
-		`=>trusted_proxy = true`: "trusted_proxy: per-IP limits are not built yet (#27)",
-		`=>trusted_proxy = true` + "\n" + `client_ip_header = "X-Real-IP"`:  "trusted_proxy: per-IP limits are not built yet (#27)",
-		`=>client_ip_header = "X-Real-IP"`:                                  "client_ip_header: only for trusted_proxy, not built yet (#27)",
-		`=>trusted_proxy = false` + "\n" + `client_ip_header = "X-Real-IP"`: "client_ip_header: only for trusted_proxy, not built yet (#27)",
-		`=>client_ip_header = " "`:                                          "client_ip_header: only for trusted_proxy, not built yet (#27)",
+		`=>trusted_proxy = true`:                                                                 "client_ip_header: set it exactly when trusted_proxy is true",
+		`=>client_ip_header = "X-Real-IP"`:                                                       "client_ip_header: set it exactly when trusted_proxy is true",
+		`=>trusted_proxy = false` + "\n" + `client_ip_header = "X-Real-IP"`:                      "client_ip_header: set it exactly when trusted_proxy is true",
+		`=>trusted_proxy = true` + "\n" + `client_ip_header = " "`:                               "client_ip_header: not a header name",
+		`=>trusted_proxy = true` + "\n" + `client_ip_header = "X_Real:IP"`:                       "client_ip_header: not a header name",
+		`=>trusted_proxy = true` + "\n" + `client_ip_header = "` + strings.Repeat("a", 65) + `"`: "client_ip_header: not a header name",
 	} {
 		if _, err := ParseMain([]byte(edit(baseMain, e))); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%q: got %v, want %q", e, err, want)
@@ -786,4 +788,41 @@ func FuzzParseMain(f *testing.F) {
 			t.Fatal("accepted a total above the relay quota")
 		}
 	})
+}
+
+// The api rate limits (design 3.18, 3.20): operator defaults 10/10/5/5/5
+// per minute, a tenant may override each within 1..syncapi.GlobalRate, and
+// the five add up to at most syncapi.TenantRateSum. The same rules hold for
+// the operator defaults ([defaults]) and for a tenant file.
+func TestRates(t *testing.T) {
+	m, err := ParseMain([]byte(baseMain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Defaults.Rates(); got != (syncapi.Rates{Book: 10, Confirm: 10, Cancel: 5, Reschedule: 5, NoMail: 5}) {
+		t.Errorf("defaults: %+v", got)
+	}
+	s := m.Defaults.ForTenant()
+	if err := decode([]byte(edit(baseTenant, "=>rate_book = 15", "=>rate_nomail = 1")), &s); err != nil || s.Rates() != (syncapi.Rates{Book: 15, Confirm: 10, Cancel: 5, Reschedule: 5, NoMail: 1}) {
+		t.Errorf("tenant override: %+v %v", s.Rates(), err)
+	}
+	if err := checkTenant(t, m, edit(baseTenant, "=>rate_book = 15"), 1); err != nil { // the sum at 40
+		t.Errorf("sum 40: %v", err)
+	}
+	for e, want := range map[string]string{
+		"=>rate_book = 0":        "rate_book: 0 is outside 1..100",
+		"=>rate_confirm = 101":   "rate_confirm: 101 is outside 1..100",
+		"=>rate_cancel = -1":     "rate_cancel: -1 is outside 1..100",
+		"=>rate_reschedule = 0":  "rate_reschedule: 0 is outside 1..100",
+		"=>rate_nomail = 0":      "rate_nomail: 0 is outside 1..100",
+		"=>rate_book = 16":       "rate_*: the five rates add up to 41 per minute; at most 40",
+		"=>rate_reschedule = 30": "rate_*: the five rates add up to 60 per minute; at most 40",
+	} {
+		if err := checkTenant(t, m, edit(baseTenant, e), 1); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("tenant %q: got %v, want %q", e, err, want)
+		}
+		if _, err := ParseMain([]byte(edit(baseMain, "=>[defaults]\n"+strings.TrimPrefix(e, "=>")))); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("defaults %q: got %v, want %q", e, err, want)
+		}
+	}
 }

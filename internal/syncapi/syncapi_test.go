@@ -64,6 +64,9 @@ func summary(names ...string) *Public {
 	return p
 }
 
+// testLimits are valid tenant limits (the default rates of design 3.20).
+var testLimits = json.RawMessage(`{"rates":{"book":10,"confirm":10,"cancel":5,"reschedule":5,"nomail":5},"trusted_proxy":false,"client_ip_header":""}`)
+
 func TestRoundTrip(t *testing.T) {
 	st, c, _ := setup(t)
 	ctx := context.Background()
@@ -132,7 +135,7 @@ func TestRoundTrip(t *testing.T) {
 		t.Errorf("link backlog cap: %v", err)
 	}
 	// Tenant data push: atomic replace, only for a known tenant.
-	td := &Public{Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{"slots":[]}`), Limits: json.RawMessage(`{}`), KnownIDs: []string{uuid}}
+	td := &Public{Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{"slots":[]}`), Limits: testLimits, KnownIDs: []string{uuid}}
 	if err := c.Push(ctx, td); err != nil {
 		t.Fatal(err)
 	}
@@ -378,17 +381,17 @@ func TestPushChecks(t *testing.T) {
 		"duplicate tenant":  summary("anna-k7q2x9", "anna-k7q2x9"),
 		"no core time":      {Kind: "summary"},
 		"bad pause reason":  {Kind: "summary", CoreTime: 1, Host: "book.example.org", Tenants: []TenantState{{Name: "anna-k7q2x9", Paused: []string{"x y"}}}},
-		"data not object":   {Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`[1]`), Limits: json.RawMessage(`{}`)},
-		"data too large":    {Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{"a":"` + strings.Repeat("x", MaxPublic) + `"}`), Limits: json.RawMessage(`{}`)},
-		"too many ids":      {Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: json.RawMessage(`{}`), KnownIDs: ids},
-		"bad id":            {Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: json.RawMessage(`{}`), KnownIDs: []string{"x"}},
-		"tenant with time":  {Kind: "tenant", CoreTime: 1, Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: json.RawMessage(`{}`)},
+		"data not object":   {Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`[1]`), Limits: testLimits},
+		"data too large":    {Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{"a":"` + strings.Repeat("x", MaxPublic) + `"}`), Limits: testLimits},
+		"too many ids":      {Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: testLimits, KnownIDs: ids},
+		"bad id":            {Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: testLimits, KnownIDs: []string{"x"}},
+		"tenant with time":  {Kind: "tenant", CoreTime: 1, Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: testLimits},
 		"summary with data": {Kind: "summary", CoreTime: 1, Host: "book.example.org", Data: json.RawMessage(`{}`)},
 		"summary no host":   {Kind: "summary", CoreTime: 1},
 		"host with port":    {Kind: "summary", CoreTime: 1, Host: "book.example.org:443"},
 		"host an address":   {Kind: "summary", CoreTime: 1, Host: "192.0.2.1"},
 		"host upper case":   {Kind: "summary", CoreTime: 1, Host: "Book.example.org"},
-		"tenant with host":  {Kind: "tenant", Host: "book.example.org", Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: json.RawMessage(`{}`)},
+		"tenant with host":  {Kind: "tenant", Host: "book.example.org", Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: testLimits},
 	} {
 		if err := c.Push(ctx, p); err == nil {
 			t.Errorf("%s: pushed", name)
@@ -478,7 +481,7 @@ func TestSummaryNoData(t *testing.T) {
 	if err != nil || strings.Join(got, ",") != "anna-k7q2x9,bob-a1b2c3" {
 		t.Fatalf("first summary: %v %v", got, err)
 	}
-	td := &Public{Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: json.RawMessage(`{}`)}
+	td := &Public{Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: testLimits}
 	if err := c.Push(ctx, td); err != nil {
 		t.Fatal(err)
 	}
@@ -540,5 +543,82 @@ func TestRejections(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 		srv.Close()
+	}
+}
+
+// The api-only limits (design 3.12): strict JSON with every field, the
+// rates 1..GlobalRate with a sum of at most TenantRateSum, and the client
+// IP header exactly with trusted_proxy. Each refusal names its rule.
+func TestParseLimits(t *testing.T) {
+	const rates = `{"book":10,"confirm":10,"cancel":5,"reschedule":5,"nomail":5}`
+	l, err := ParseLimits([]byte(`{"rates":` + rates + `,"trusted_proxy":true,"client_ip_header":"X-Real-IP"}`))
+	if err != nil || l.Rates != (Rates{10, 10, 5, 5, 5}) || !l.TrustedProxy || l.ClientIPHeader != "X-Real-IP" {
+		t.Fatalf("valid: %+v %v", l, err)
+	}
+	for _, ok := range []string{string(testLimits), // the default rates, and a sum of exactly 40
+		`{"rates":{"book":16,"confirm":10,"cancel":5,"reschedule":5,"nomail":4},"trusted_proxy":false,"client_ip_header":""}`} {
+		if _, err := ParseLimits([]byte(ok)); err != nil {
+			t.Fatalf("%s: %v", ok, err)
+		}
+	}
+	for in, want := range map[string]string{
+		`{}`: "a field is missing",
+		`{"rates":` + rates + `,"trusted_proxy":false}`:                                                                             "a field is missing",
+		`{"trusted_proxy":false,"client_ip_header":""}`:                                                                             "a field is missing",
+		`{"rates":null,"trusted_proxy":false,"client_ip_header":""}`:                                                                "a field is missing",
+		`{"rates":` + rates + `,"trusted_proxy":false,"client_ip_header":"","x":1}`:                                                 "malformed JSON",
+		`{"rates":` + rates + `,"trusted_proxy":false,"client_ip_header":""}{}`:                                                     "trailing data",
+		`{"rates":` + rates + `,"trusted_proxy":"no","client_ip_header":""}`:                                                        "malformed JSON",
+		`{"rates":{"book":10,"confirm":10,"cancel":5,"reschedule":5},"trusted_proxy":false,"client_ip_header":""}`:                  "a rate must be 1..100",
+		`{"rates":{"book":0,"confirm":10,"cancel":5,"reschedule":5,"nomail":5},"trusted_proxy":false,"client_ip_header":""}`:        "a rate must be 1..100",
+		`{"rates":{"book":-1,"confirm":10,"cancel":5,"reschedule":5,"nomail":5},"trusted_proxy":false,"client_ip_header":""}`:       "a rate must be 1..100",
+		`{"rates":{"book":101,"confirm":1,"cancel":1,"reschedule":1,"nomail":1},"trusted_proxy":false,"client_ip_header":""}`:       "a rate must be 1..100",
+		`{"rates":{"book":16,"confirm":10,"cancel":5,"reschedule":5,"nomail":5},"trusted_proxy":false,"client_ip_header":""}`:       "add up to 41 per minute; at most 40",
+		`{"rates":{"book":10,"confirm":10,"cancel":5,"reschedule":5,"nomail":5,"x":1},"trusted_proxy":false,"client_ip_header":""}`: "malformed JSON",
+		`{"rates":` + rates + `,"trusted_proxy":true,"client_ip_header":""}`:                                                        "set it exactly when trusted_proxy is true",
+		`{"rates":` + rates + `,"trusted_proxy":false,"client_ip_header":"X-Real-IP"}`:                                              "set it exactly when trusted_proxy is true",
+		`{"rates":` + rates + `,"trusted_proxy":true,"client_ip_header":"X Real"}`:                                                  "not a header name",
+		`{"rates":` + rates + `,"trusted_proxy":true,"client_ip_header":"` + strings.Repeat("a", 65) + `"}`:                         "not a header name",
+		`{"rates":` + rates + `,"trusted_proxy":false,"client_ip_header":"","pad":"` + strings.Repeat("x", MaxLimits) + `"}`:        "limits too large",
+	} {
+		if _, err := ParseLimits([]byte(in)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want %q", in, err, want)
+		}
+	}
+	// A tenant push with bad limits is refused by both sides.
+	p := &Public{V: Format, Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: json.RawMessage(`{}`)}
+	if err := p.check(); err == nil || !strings.Contains(err.Error(), "tenant: limits: a field is missing") {
+		t.Errorf("push with {} limits: %v", err)
+	}
+	if (Rates{}).Of("slots") != 0 || (Rates{1, 2, 3, 4, 5}).Of(TypeNoMail) != 5 || (Rates{1, 2, 3, 4, 5}).Of(TypeReschedule) != 4 {
+		t.Error("Of")
+	}
+}
+
+// Known request IDs are held as 16-byte keys (design 3.4, memory): only
+// the exact pushed IDs match; another form of the same bytes, a dashless
+// or upper-case ID, or a tenant that is not set never does.
+func TestKnownIDs(t *testing.T) {
+	s := NewStore()
+	s.setSummary(&Public{Kind: "summary", CoreTime: 1, Host: "book.example.org", Tenants: []TenantState{{Name: "anna-k7q2x9"}, {Name: "bob-a1b2c3"}}}, time.Now())
+	const id = "0f8fad5b-d9cb-469f-a165-70867728950e"
+	p := &Public{V: Format, Kind: "tenant", Name: "anna-k7q2x9", Data: json.RawMessage(`{}`), Limits: testLimits, KnownIDs: []string{id}}
+	if err := s.setTenant(p); err != nil {
+		t.Fatal(err)
+	}
+	if p.KnownIDs != nil {
+		t.Error("the ID list is held twice")
+	}
+	if !s.Known("anna-k7q2x9", id) {
+		t.Error("pushed ID not known")
+	}
+	for _, other := range []string{strings.ToUpper(id), strings.ReplaceAll(id, "-", ""), "0f8fad5bd-9cb-469f-a165-70867728950e",
+		"1f8fad5b-d9cb-469f-a165-70867728950e", id + "0", "", "0f8fad5b-d9cb-469f-a165-70867728950"} {
+		if s.Known("anna-k7q2x9", other) {
+			t.Errorf("%q known", other)
+		}
+	}
+	if s.Known("bob-a1b2c3", id) || s.Known("cara-q1w2e3", id) {
+		t.Error("another tenant knows anna's ID")
 	}
 }

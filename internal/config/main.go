@@ -24,6 +24,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/al-maisan/anarchy/internal/fields"
+	"github.com/al-maisan/anarchy/internal/syncapi"
 )
 
 // maxFile caps every config file read.
@@ -267,13 +268,8 @@ func (m *Main) check() error {
 			return err
 		}
 	}
-	// Per-IP limits are not built yet (#27): a setting that would turn them
-	// on is refused, so no config claims a protection that is not there.
-	if m.TrustedProxy {
-		return errors.New("trusted_proxy: per-IP limits are not built yet (#27); leave it false")
-	}
-	if m.ClientIPHeader != "" {
-		return errors.New("client_ip_header: only for trusted_proxy, not built yet (#27); leave it unset")
+	if err := syncapi.CheckProxy(m.TrustedProxy, m.ClientIPHeader); err != nil {
+		return err
 	}
 	for _, h := range m.VideoHosts {
 		if err := fields.Hostname(h); err != nil {

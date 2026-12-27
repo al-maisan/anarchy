@@ -364,7 +364,7 @@ func (k *core) push(known, paused []string) {
 	}
 	cfg := map[string]any{"title": "Book a call with Anna", "display_name": "Anna", "time_zone": "Europe/Berlin", "privacy_host": "Example Hosting", "keep_days": 30}
 	data, _ := json.Marshal(map[string]any{"slots": slotenc.Encode(k.starts, 30*time.Minute), "config": cfg})
-	if err := k.c.Push(ctx, &syncapi.Public{Kind: "tenant", Name: tenant, Data: data, Limits: json.RawMessage(`{}`), KnownIDs: known}); err != nil {
+	if err := k.c.Push(ctx, &syncapi.Public{Kind: "tenant", Name: tenant, Data: data, Limits: json.RawMessage(`{"rates":{"book":10,"confirm":10,"cancel":5,"reschedule":5,"nomail":5},"trusted_proxy":false,"client_ip_header":""}`), KnownIDs: known}); err != nil {
 		k.t.Fatal(err)
 	}
 }

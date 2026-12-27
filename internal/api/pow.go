@@ -88,27 +88,39 @@ func (p *pow) challenge(tenant, route string, hard bool) (altcha.Challenge, erro
 	})
 }
 
+// solved is a challenge verify marked as used.
+type solved struct {
+	sig string
+	at  time.Duration
+}
+
+// unsolve takes back a solved challenge that a later check refused (the
+// page's rate, design 3.4): it leaves the replay cache and goes to the
+// failed set, so it takes no place there and a retry with it costs no
+// second derivation; the guest solves a new one.
+func (p *pow) unsolve(s solved) { p.release(s.sig, s.at, true) }
+
 // verify checks a payload (base64 of the widget's JSON) for tenant and
 // route and marks its challenge as used.
-func (p *pow) verify(b64, tenant, route string) error {
+func (p *pow) verify(b64, tenant, route string) (solved, error) {
 	if len(b64) > maxPayloadB64 {
-		return errPoW
+		return solved{}, errPoW
 	}
 	raw, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil {
-		return errPoW
+		return solved{}, errPoW
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
 	var pl altcha.Payload
 	if d.Decode(&pl) != nil || d.More() {
-		return errPoW
+		return solved{}, errPoW
 	}
 	c := pl.Challenge
 	// Only our own parameters: no other algorithm, cost or prefix.
 	if c.Parameters.Algorithm != powAlgorithm || c.Parameters.Cost != powCost ||
 		(c.Parameters.KeyPrefix != prefixNormal && c.Parameters.KeyPrefix != prefixHard) || c.Parameters.ExpiresAt != 0 {
-		return errPoW
+		return solved{}, errPoW
 	}
 	// Cheap checks first, on the data as sent (the signature is checked
 	// below; a forged value only makes us refuse sooner).
@@ -116,16 +128,16 @@ func (p *pow) verify(b64, tenant, route string) error {
 	r, _ := c.Parameters.Data["route"].(string)
 	issued, ok := c.Parameters.Data["issued_ms"].(float64)
 	if t != tenant || r != route {
-		return errWrongTarget
+		return solved{}, errWrongTarget
 	}
 	now := p.elapsed()
 	at := time.Duration(issued) * time.Millisecond
 	if !ok || at > now || now-at > challengeTTL {
-		return errPoW
+		return solved{}, errPoW
 	}
 	// One key derivation at most per challenge (reserve).
 	if err := p.reserve(c.Signature, tenant, at, now); err != nil {
-		return err
+		return solved{}, err
 	}
 
 	res, err := altcha.VerifySolution(altcha.VerifySolutionOptions{
@@ -135,11 +147,11 @@ func (p *pow) verify(b64, tenant, route string) error {
 		HMACSignatureSecret: p.key,
 	})
 	if err == nil && res.Verified {
-		return nil
+		return solved{c.Signature, at}, nil
 	}
 	// Not solved: drop the reservation; a challenge of ours is failed.
 	p.release(c.Signature, at, res.InvalidSignature != nil && !*res.InvalidSignature)
-	return errPoW
+	return solved{}, errPoW
 }
 
 // reserve takes the challenge's place in the replay cache before the key

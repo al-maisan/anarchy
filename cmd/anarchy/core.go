@@ -173,7 +173,8 @@ func loadCore(state, credDir string) (*coreapp.App, error) {
 		Unlisted: set.Unlisted,
 		Adding:   set.Adding,
 		Limits: coreapp.Limits{ConfirmDay: m.Mail.ConfirmDay, TotalDay: m.Mail.TotalDay, AddressDay: m.Mail.ConfirmsPerAddressDay,
-			UnreadConfirmDay: m.Defaults.ConfirmMailsDay, UnreadTotalDay: m.Defaults.MailsDay},
+			UnreadConfirmDay: m.Defaults.ConfirmMailsDay, UnreadTotalDay: m.Defaults.MailsDay,
+			TrustedProxy: m.TrustedProxy, ClientIPHeader: m.ClientIPHeader},
 	}
 	for _, t := range set.Tenants {
 		app.Tenants = append(app.Tenants, coreTenant(m, cr, t))

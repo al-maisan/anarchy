@@ -161,6 +161,7 @@ func browserMove(t *testing.T, b *tab) {
 	var days [7][][2]int
 	days[time.Now().UTC().AddDate(0, 0, 1).Weekday()] = [][2]int{{600, 720}}
 	set := config.Settings{Title: "Office hours", DisplayName: "Anna", TimeZone: "UTC", NoticeAddress: "anna@example.org",
+		RateBook: 10, RateConfirm: 10, RateCancel: 5, RateReschedule: 5, RateNoMail: 5,
 		BookingSharePercent: 50, BookingsPerDay: 10, BookingsPerWeek: 30, ConfirmMailsDay: 4, MailsDay: 12}
 	cal := &calendar{objs: map[string]string{}, tags: map[string]string{}}
 	ten := &coreapp.Tenant{Name: tenant, Settings: set, Cal: cal, Book: booking.Tenant{

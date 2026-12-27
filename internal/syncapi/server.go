@@ -3,6 +3,7 @@
 package syncapi
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,10 +11,12 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/al-maisan/anarchy/internal/buildinfo"
+	"github.com/al-maisan/anarchy/internal/keys"
 )
 
 // BacklogPerTenant is how many inbox entries the api keeps per tenant
@@ -40,8 +43,8 @@ type Store struct {
 type tenantBox struct {
 	state  TenantState
 	inbox  []stored
-	public *Public         // the tenant's data push, nil until one came
-	known  map[string]bool // its KnownIDs as a set
+	public *Public               // the tenant's data push, nil until one came
+	known  map[[16]byte]struct{} // its KnownIDs as a set, 16 bytes each (design 3.4: memory)
 }
 
 type stored struct {
@@ -180,11 +183,14 @@ func (s *Store) setTenant(p *Public) error {
 	if !ok {
 		return ErrUnknownTenant
 	}
-	t.public = p
-	t.known = make(map[string]bool, len(p.KnownIDs))
+	t.known = make(map[[16]byte]struct{}, len(p.KnownIDs))
 	for _, id := range p.KnownIDs {
-		t.known[id] = true
+		if k, ok := idKey(id); ok {
+			t.known[k] = struct{}{}
+		}
 	}
+	p.KnownIDs = nil // held once, in the set
+	t.public = p
 	return nil
 }
 
@@ -194,7 +200,25 @@ func (s *Store) Known(tenant, id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t, ok := s.tenants[tenant]
-	return ok && t.known[id]
+	if !ok {
+		return false
+	}
+	k, ok := idKey(id)
+	if !ok {
+		return false
+	}
+	_, ok = t.known[k]
+	return ok
+}
+
+// idKey is a request ID's 16 bytes; false when it is not a request ID.
+func idKey(id string) ([16]byte, bool) {
+	var k [16]byte
+	if !keys.ValidRequestID(id) {
+		return k, false
+	}
+	_, err := hex.Decode(k[:], []byte(strings.ReplaceAll(id, "-", "")))
+	return k, err == nil
 }
 
 // SincePull is the time since core last pulled the inbox; ok is false

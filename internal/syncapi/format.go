@@ -246,8 +246,8 @@ type TenantState struct {
 // Public is the body of PUT /sync/public: either the summary sent on
 // every run (Kind "summary": the tenant set, pause flags, core's time, the
 // public host the api answers for) or
-// one tenant's data (Kind "tenant"). The tenant data (slots, public config,
-// limits) is defined by its own issues; here it is bounded JSON objects.
+// one tenant's data (Kind "tenant": slots and public config as a bounded
+// JSON object, the api-only Limits, the known request IDs).
 type Public struct {
 	V        string          `json:"v"`
 	Kind     string          `json:"kind"`
@@ -258,6 +258,109 @@ type Public struct {
 	Data     json.RawMessage `json:"data,omitempty"`
 	Limits   json.RawMessage `json:"limits,omitempty"`
 	KnownIDs []string        `json:"known_ids,omitempty"`
+}
+
+// Rate limits of the public POST routes, per minute (design 3.18, 3.20).
+const (
+	// GlobalRate is each route's rate for all tenants together, fixed; a
+	// tenant's rate for a route is at most this.
+	GlobalRate = 100
+	// TenantRateSum caps the sum of a tenant's five rates: the solved
+	// challenges one tenant's share of the proof-of-work replay cache holds
+	// per minute (200 per 5 min), so a busy page gets 429 before that share
+	// is full and the page answers 503.
+	TenantRateSum = 40
+)
+
+// Rates are a tenant's rate limits per POST route, per minute.
+type Rates struct {
+	Book       int `json:"book"`
+	Confirm    int `json:"confirm"`
+	Cancel     int `json:"cancel"`
+	Reschedule int `json:"reschedule"`
+	NoMail     int `json:"nomail"`
+}
+
+// Of is the rate of a route (an entry type); 0 for any other name.
+func (r Rates) Of(route string) int {
+	switch route {
+	case TypeBook:
+		return r.Book
+	case TypeConfirm:
+		return r.Confirm
+	case TypeCancel:
+		return r.Cancel
+	case TypeReschedule:
+		return r.Reschedule
+	case TypeNoMail:
+		return r.NoMail
+	}
+	return 0
+}
+
+// Check: each rate 1..GlobalRate, their sum at most TenantRateSum.
+func (r Rates) Check() error {
+	sum := 0
+	for _, n := range []int{r.Book, r.Confirm, r.Cancel, r.Reschedule, r.NoMail} {
+		if n < 1 || n > GlobalRate {
+			return fmt.Errorf("a rate must be 1..%d per minute", GlobalRate)
+		}
+		sum += n
+	}
+	if sum > TenantRateSum {
+		return fmt.Errorf("the five rates add up to %d per minute; at most %d", sum, TenantRateSum)
+	}
+	return nil
+}
+
+// headerNameRe is a client IP header name: token characters only.
+var headerNameRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+
+// CheckProxy: the client IP header is set exactly when trusted_proxy is
+// on, and is a header name.
+func CheckProxy(trusted bool, header string) error {
+	if trusted != (header != "") {
+		return errors.New("client_ip_header: set it exactly when trusted_proxy is true")
+	}
+	if header != "" && !headerNameRe.MatchString(header) {
+		return errors.New("client_ip_header: not a header name")
+	}
+	return nil
+}
+
+// Limits is the api-only part of a tenant's data push (design 3.12); the
+// api never serves it.
+type Limits struct {
+	Rates          Rates  `json:"rates"`
+	TrustedProxy   bool   `json:"trusted_proxy"`
+	ClientIPHeader string `json:"client_ip_header"`
+}
+
+// ParseLimits decodes and checks a tenant's limits: strict JSON, every
+// field present, the rules of Rates.Check and CheckProxy.
+func ParseLimits(b []byte) (*Limits, error) {
+	if len(b) > MaxLimits {
+		return nil, errors.New("limits too large")
+	}
+	var raw struct {
+		Rates          *Rates  `json:"rates"`
+		TrustedProxy   *bool   `json:"trusted_proxy"`
+		ClientIPHeader *string `json:"client_ip_header"`
+	}
+	if err := decodeStrict(b, &raw); err != nil {
+		return nil, fmt.Errorf("limits: %w", err)
+	}
+	if raw.Rates == nil || raw.TrustedProxy == nil || raw.ClientIPHeader == nil {
+		return nil, errors.New("limits: a field is missing")
+	}
+	l := &Limits{Rates: *raw.Rates, TrustedProxy: *raw.TrustedProxy, ClientIPHeader: *raw.ClientIPHeader}
+	if err := l.Rates.Check(); err != nil {
+		return nil, fmt.Errorf("limits: %w", err)
+	}
+	if err := CheckProxy(l.TrustedProxy, l.ClientIPHeader); err != nil {
+		return nil, fmt.Errorf("limits: %w", err)
+	}
+	return l, nil
 }
 
 var pauseRe = regexp.MustCompile(`^[a-z_]{1,32}$`)
@@ -310,8 +413,11 @@ func (p *Public) check() error {
 		if p.CoreTime != 0 || p.Tenants != nil || p.Host != "" || !tenantRe.MatchString(p.Name) {
 			return errors.New("tenant: wrong fields")
 		}
-		if !jsonObject(p.Data, MaxPublic) || !jsonObject(p.Limits, MaxLimits) {
-			return errors.New("tenant: data or limits not a bounded JSON object")
+		if !jsonObject(p.Data, MaxPublic) {
+			return errors.New("tenant: data not a bounded JSON object")
+		}
+		if _, err := ParseLimits(p.Limits); err != nil {
+			return fmt.Errorf("tenant: %w", err)
 		}
 		if len(p.KnownIDs) > MaxKnownIDs {
 			return errors.New("tenant: too many known IDs")
@@ -361,7 +467,7 @@ type Status struct {
 }
 
 // RejectKinds are the kinds of refused public requests (design 3.15).
-var RejectKinds = []string{"smuggling", "host", "method", "path", "query", "header", "content_type", "length", "size", "json", "field", "proof", "rate", "in_flight", "panic"}
+var RejectKinds = []string{"smuggling", "host", "method", "path", "query", "header", "content_type", "length", "size", "json", "field", "proof", "rate", "in_flight", "panic", "name"}
 
 // decodeStrict decodes exactly one JSON value into v: valid UTF-8, unknown
 // fields refused, no trailing data.

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/al-maisan/anarchy/internal/fields"
+	"github.com/al-maisan/anarchy/internal/syncapi"
 )
 
 // Settings are the settings of one tenant. In the main config ([defaults])
@@ -44,6 +45,13 @@ type Settings struct {
 	BookingsPerWeek          int `toml:"bookings_per_week"`
 	ConfirmMailsDay          int `toml:"confirm_mails_day"`
 	MailsDay                 int `toml:"mails_day"`
+
+	// Api rate limits per POST route, per minute (design 3.18, 3.20).
+	RateBook       int `toml:"rate_book"`
+	RateConfirm    int `toml:"rate_confirm"`
+	RateCancel     int `toml:"rate_cancel"`
+	RateReschedule int `toml:"rate_reschedule"`
+	RateNoMail     int `toml:"rate_nomail"`
 }
 
 // Windows are the weekly booking windows in the tenant's time zone, e.g.
@@ -74,7 +82,17 @@ func defaultSettings() Settings {
 		BookingsPerWeek:          30,
 		ConfirmMailsDay:          4,
 		MailsDay:                 12,
+		RateBook:                 10,
+		RateConfirm:              10,
+		RateCancel:               5,
+		RateReschedule:           5,
+		RateNoMail:               5,
 	}
+}
+
+// Rates are the tenant's api rate limits, as pushed to the api.
+func (s *Settings) Rates() syncapi.Rates {
+	return syncapi.Rates{Book: s.RateBook, Confirm: s.RateConfirm, Cancel: s.RateCancel, Reschedule: s.RateReschedule, NoMail: s.RateNoMail}
 }
 
 // Size cap of a tenant's public data (design 3.4): slots plus public config.
@@ -191,6 +209,11 @@ func (s *Settings) checkRanges(m *Main) error {
 		inRange("bookings_per_week", s.BookingsPerWeek, 1, 1<<20),
 		inRange("confirm_mails_day", s.ConfirmMailsDay, 1, 1<<20),
 		inRange("mails_day", s.MailsDay, 1, 1<<20),
+		inRange("rate_book", s.RateBook, 1, syncapi.GlobalRate),
+		inRange("rate_confirm", s.RateConfirm, 1, syncapi.GlobalRate),
+		inRange("rate_cancel", s.RateCancel, 1, syncapi.GlobalRate),
+		inRange("rate_reschedule", s.RateReschedule, 1, syncapi.GlobalRate),
+		inRange("rate_nomail", s.RateNoMail, 1, syncapi.GlobalRate),
 	} {
 		if e != nil {
 			return e
@@ -217,6 +240,9 @@ func (s *Settings) checkRanges(m *Main) error {
 	}
 	if s.ConfirmsPerAddressDay > m.Mail.ConfirmsPerAddressDay {
 		return errors.New("confirms_per_address_day: must not exceed mail.confirms_per_address_day")
+	}
+	if err := s.Rates().Check(); err != nil {
+		return fmt.Errorf("rate_*: %w", err)
 	}
 	if s.ConfirmMailsDay > s.MailsDay {
 		return errors.New("confirm_mails_day: must not exceed mails_day")

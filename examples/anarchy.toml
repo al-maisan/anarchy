@@ -8,8 +8,8 @@
 public_base_url = "https://book.example.org"
 public_host = "book.example.org"            # must be the host of public_base_url
 # source_url = "https://git.example.org/anarchy"  # required for modified builds
-trusted_proxy = false                        # reserved for per-IP limits, not built yet (#27): true is refused
-# client_ip_header: reserved for trusted_proxy (#27); any value is refused
+trusted_proxy = false                        # true: per-IP limits from client_ip_header (the proxy must overwrite it)
+# client_ip_header = "X-Real-IP"             # set exactly when trusted_proxy = true; see examples/README.md
 video_hosts = ["meet.example.org"]           # hosts allowed in video_url_template
 
 [radicale]
@@ -71,4 +71,9 @@ bookings_per_day = 10
 bookings_per_week = 30
 confirm_mails_day = 4                        # <= mails_day; from 4 tenants on <= confirm_day / 4
 mails_day = 12                               # from 4 tenants on <= total_day / 4
+rate_book = 10                               # api rates per minute, each 1..100;
+rate_confirm = 10                            # the five add up to at most 40
+rate_cancel = 5
+rate_reschedule = 5
+rate_nomail = 5
 language = "en"

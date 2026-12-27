@@ -440,13 +440,37 @@ components:
           type: object
           description: The tenant's public data (slots in the run encoding of design 3.5, public config), at most 65,536 bytes of JSON.
         limits:
-          type: object
-          description: The tenant's api limits (never served to guests), at most 4,096 bytes of JSON.
+          $ref: "#/components/schemas/Limits"
         known_ids:
           type: array
           maxItems: 2000
           description: Request IDs that may still get a confirm or cancel (design 3.13); at most the state quota.
           items: { $ref: "#/components/schemas/RequestID" }
+
+    Limits:
+      type: object
+      additionalProperties: false
+      required: [rates, trusted_proxy, client_ip_header]
+      description: The tenant's api-only limits (design 3.12), never served to guests; at most 4,096 bytes of JSON. Both sides refuse a push whose limits break these rules.
+      properties:
+        rates:
+          type: object
+          additionalProperties: false
+          required: [book, confirm, cancel, reschedule, nomail]
+          description: Requests per minute per POST route for this tenant; the five add up to at most 40. Each route also has a fixed global rate of 100 per minute for all tenants.
+          properties:
+            book: { type: integer, minimum: 1, maximum: 100 }
+            confirm: { type: integer, minimum: 1, maximum: 100 }
+            cancel: { type: integer, minimum: 1, maximum: 100 }
+            reschedule: { type: integer, minimum: 1, maximum: 100 }
+            nomail: { type: integer, minimum: 1, maximum: 100 }
+        trusted_proxy:
+          type: boolean
+          description: Per-IP limits on (design 3.1, 3.15).
+        client_ip_header:
+          type: string
+          pattern: "^([A-Za-z0-9-]{1,64})?$"
+          description: The header with the client address; set exactly when trusted_proxy is true, else empty.
 
     Status:
       type: object
@@ -463,7 +487,7 @@ components:
           type: object
           description: Refused public requests per kind since the api started (design 3.15).
           propertyNames:
-            enum: [smuggling, host, method, path, query, header, content_type, length, size, json, field, proof, rate, in_flight, panic]
+            enum: [smuggling, host, method, path, query, header, content_type, length, size, json, field, proof, rate, in_flight, panic, name]
           additionalProperties: { type: integer, minimum: 0 }
 
     Version:

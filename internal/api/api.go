@@ -62,12 +62,14 @@ type Server struct {
 	repeats map[string]map[string]time.Time // tenant → link token (+ slot) → when first seen
 	rate    map[string][]time.Time          // challenges per tenant, last minute
 	flight  map[string]int                  // in-flight requests per known tenant
+	rates   *limiter                        // rate limits of the POST routes
 }
 
 // view is a tenant's data push, parsed once.
 type view struct {
 	slots  slotenc.Encoded
 	config json.RawMessage
+	limits *syncapi.Limits // api-only (design 3.12): never served
 }
 
 // NewServer serves the public API from store; reject (may be nil) is told
@@ -77,10 +79,14 @@ func NewServer(store *syncapi.Store, reject func(kind string)) (*Server, error) 
 	if err != nil {
 		return nil, err
 	}
+	l, err := newLimiter()
+	if err != nil {
+		return nil, err
+	}
 	if reject == nil {
 		reject = func(string) {}
 	}
-	return &Server{store: store, pow: p, now: time.Now, reject: reject, busy: make(chan struct{}, maxInFlight),
+	return &Server{store: store, pow: p, now: time.Now, reject: reject, busy: make(chan struct{}, maxInFlight), rates: l,
 		views: map[*syncapi.Public]*view{}, repeats: map[string]map[string]time.Time{}, rate: map[string][]time.Time{}, flight: map[string]int{}}, nil
 }
 
@@ -171,7 +177,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	state, pub, ok := s.store.Tenant(name)
 	if !ok {
-		fail(w, http.StatusNotFound, "not_found")
+		s.refuse(w, http.StatusNotFound, "not_found", "name") // counted, never logged with the name
 		return
 	}
 	// The per-tenant slot is taken only for a known tenant, so the map is
@@ -223,6 +229,28 @@ func (s *Server) freeFlight(tenant string) {
 	}
 }
 
+// pruneGone drops the per-tenant data of tenants that are no longer in
+// the tenant set, so it stays bounded by the tenants (the caller holds
+// s.mu; it runs when a tenant gets new data).
+func (s *Server) pruneGone() {
+	gone := func(name string) bool { _, _, ok := s.store.Tenant(name); return !ok }
+	for k := range s.views {
+		if gone(k.Name) {
+			delete(s.views, k)
+		}
+	}
+	for n := range s.repeats {
+		if gone(n) {
+			delete(s.repeats, n)
+		}
+	}
+	for n := range s.rate {
+		if gone(n) {
+			delete(s.rate, n)
+		}
+	}
+}
+
 // countChallenge records a challenge for the tenant and reports whether
 // its rate is high (then the challenge is harder, design 3.4).
 func (s *Server) countChallenge(tenant string) bool {
@@ -237,6 +265,9 @@ func (s *Server) countChallenge(tenant string) bool {
 	}
 	if len(kept) < 4*hardRate { // a fixed cap per tenant
 		kept = append(kept, now)
+	}
+	if _, ok := s.rate[tenant]; !ok {
+		s.pruneGone()
 	}
 	s.rate[tenant] = kept
 	return len(kept) > hardRate
@@ -262,12 +293,17 @@ func (s *Server) view(pub *syncapi.Public) *view {
 	if _, err := d.Slots.Expand(); err != nil {
 		return nil
 	}
+	lim, err := syncapi.ParseLimits(pub.Limits)
+	if err != nil {
+		return nil // the push check refused it already; fail closed anyway
+	}
 	for k := range s.views { // one view per tenant is enough
 		if k.Name == pub.Name {
 			delete(s.views, k)
 		}
 	}
-	v := &view{slots: d.Slots, config: d.Config}
+	s.pruneGone()
+	v := &view{slots: d.Slots, config: d.Config, limits: lim}
 	s.views[pub] = v
 	return v
 }
@@ -338,7 +374,7 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request, name, route string
 			s.refuse(w, http.StatusBadRequest, "bad_request", "field")
 			return
 		}
-		if !s.proof(w, b.Altcha, name, route) {
+		if !s.limitIP(w, r, v.limits) || !s.proof(w, b.Altcha, name, route, v.limits) {
 			return
 		}
 		e.ID, e.Slot, e.Name, e.Email, e.Note = b.ID, b.Slot, b.Name, b.Email, b.Note
@@ -350,18 +386,16 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request, name, route string
 		s.refuse(w, http.StatusBadRequest, "bad_request", bodyKind(err))
 		return
 	}
-	if route == "reschedule" {
-		v := s.view(pub)
-		if !syncapi.Moves(st.Paused) || v == nil {
-			fail(w, http.StatusServiceUnavailable, "busy") // as the slots of this page (design 3.18)
-			return
-		}
-		if !v.slots.Has(l.Slot) {
-			s.refuse(w, http.StatusBadRequest, "bad_request", "field")
-			return
-		}
+	v := s.view(pub)
+	if v == nil || (route == "reschedule" && !syncapi.Moves(st.Paused)) {
+		fail(w, http.StatusServiceUnavailable, "busy") // reschedule: as the slots of this page (design 3.18)
+		return
 	}
-	if !s.proof(w, l.Altcha, name, route) {
+	if route == "reschedule" && !v.slots.Has(l.Slot) {
+		s.refuse(w, http.StatusBadRequest, "bad_request", "field")
+		return
+	}
+	if !s.limitIP(w, r, v.limits) || !s.proof(w, l.Altcha, name, route, v.limits) {
 		return
 	}
 	// No oracle (design 3.15): from here every link answers 202. Unknown IDs
@@ -388,10 +422,17 @@ func (s *Server) post(w http.ResponseWriter, r *http.Request, name, route string
 	}
 }
 
-// proof checks the proof of work and answers on failure.
-func (s *Server) proof(w http.ResponseWriter, payload, name, route string) bool {
-	switch err := s.pow.verify(payload, name, route); {
+// proof checks the proof of work, then takes the page's rate tokens
+// (design 3.4: after a valid proof, so junk cannot use them up); it
+// answers when it refuses. A request past the page's rate gives its
+// challenge back as failed (no replay-cache place).
+func (s *Server) proof(w http.ResponseWriter, payload, name, route string, lim *syncapi.Limits) bool {
+	switch sv, err := s.pow.verify(payload, name, route); {
 	case err == nil:
+		if !s.limitPage(w, name, route, lim) {
+			s.pow.unsolve(sv)
+			return false
+		}
 		return true
 	case errors.Is(err, errReplayFull):
 		fail(w, http.StatusServiceUnavailable, "busy")
@@ -437,6 +478,7 @@ func (s *Server) repeated(tenant, key string) int {
 	now := s.now()
 	m := s.repeats[tenant]
 	if m == nil {
+		s.pruneGone()
 		m = map[string]time.Time{}
 		s.repeats[tenant] = m
 	}

@@ -23,14 +23,14 @@ func ID(start time.Time, slot time.Duration) string {
 // consecutive slots, each [first start in minutes after Base, count];
 // slots in a run follow each other by Len minutes.
 type Encoded struct {
-	Base string   `json:"base"` // "2006-01-02T15:04Z"; empty when there are no slots
-	Len  int      `json:"len"`
-	Runs [][2]int `json:"runs"`
+	Base string     `json:"base"` // "2006-01-02T15:04Z"; empty when there are no slots
+	Len  int        `json:"len"`
+	Runs [][2]int32 `json:"runs"` // 32 bits: half the memory in the api (design 3.4); sums are done in int
 }
 
 // Encode turns sorted slot starts into runs.
 func Encode(starts []time.Time, slot time.Duration) Encoded {
-	e := Encoded{Len: int(slot / time.Minute), Runs: [][2]int{}}
+	e := Encoded{Len: int(slot / time.Minute), Runs: [][2]int32{}}
 	if len(starts) == 0 {
 		return e
 	}
@@ -42,7 +42,7 @@ func Encode(starts []time.Time, slot time.Duration) Encoded {
 			e.Runs[n-1][1]++
 			continue
 		}
-		e.Runs = append(e.Runs, [2]int{off, 1})
+		e.Runs = append(e.Runs, [2]int32{int32(off), 1}) // off: at most the horizon (365 days) in minutes
 	}
 	return e
 }
@@ -64,7 +64,8 @@ func (e Encoded) check() (time.Time, error) {
 		return time.Time{}, errors.New("slots: bad base or length")
 	}
 	n, last := 0, -1
-	for _, r := range e.Runs {
+	for _, r32 := range e.Runs {
+		r := [2]int{int(r32[0]), int(r32[1])}
 		if r[0] <= last || r[0] > maxOffset || r[1] < 1 || r[1] > maxExpand-n {
 			return time.Time{}, errors.New("slots: runs not increasing or too many slots")
 		}
@@ -89,8 +90,8 @@ func (e Encoded) Expand() ([]string, error) {
 	}
 	var out []string
 	for _, r := range e.Runs {
-		for k := 0; k < r[1]; k++ {
-			out = append(out, ID(base.Add(time.Duration(r[0]+k*e.Len)*time.Minute), time.Duration(e.Len)*time.Minute))
+		for k := 0; k < int(r[1]); k++ {
+			out = append(out, ID(base.Add(time.Duration(int(r[0])+k*e.Len)*time.Minute), time.Duration(e.Len)*time.Minute))
 		}
 	}
 	return out, nil
@@ -100,7 +101,7 @@ func (e Encoded) Expand() ([]string, error) {
 func (e Encoded) MarshalJSON() ([]byte, error) {
 	type plain Encoded
 	if e.Runs == nil {
-		e.Runs = [][2]int{}
+		e.Runs = [][2]int32{}
 	}
 	return json.Marshal(plain(e))
 }
@@ -114,7 +115,8 @@ func (e Encoded) Has(id string) bool {
 		return false
 	}
 	off := int(start.Sub(base) / time.Minute)
-	for _, r := range e.Runs {
+	for _, r32 := range e.Runs {
+		r := [2]int{int(r32[0]), int(r32[1])}
 		if off >= r[0] && off < r[0]+r[1]*e.Len && (off-r[0])%e.Len == 0 {
 			return true
 		}

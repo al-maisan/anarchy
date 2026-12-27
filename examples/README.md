@@ -133,6 +133,24 @@ and remove the old file. The page gets a new name, so links in mails sent
 before stop working; requests waiting in the api for the old name are
 dropped.
 
+## Per-IP limits
+
+Off by default: every page then has its own rates and all pages share one
+rate per route (design 3.18). To add a limit per client address (10 posts a
+minute per IPv4 address or IPv6 /64, 30 per /48; design 3.15):
+
+1. In `Caddyfile`, inside the `reverse_proxy unix//run/anarchy/api.sock`
+   block, add `header_up X-Real-IP {remote_host}`. It replaces any value a
+   client sent; a header the proxy only appends to would let a client pick
+   its own address. Behind a TCP pass-through without PROXY protocol every
+   client has the pass-through's address: leave the limits off there.
+2. In `/etc/anarchy/anarchy.toml`, set `trusted_proxy = true` and
+   `client_ip_header = "X-Real-IP"`, then `anarchyctl check`.
+
+Core pushes both to the api with each page's data. A post without exactly
+one plain address in that header then gets 400, so turn them on in the
+proxy first. The api keeps the addresses only as salted hashes in memory.
+
 ## Clearing `gone_mass`
 
 When one gone-event pass finds more than 2 booked events missing from a

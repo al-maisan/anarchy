@@ -56,6 +56,10 @@ type Limits struct {
 	// for a tenant whose request files cannot be read (the [defaults]
 	// numbers, or the tenant's own if higher): fail closed.
 	UnreadConfirmDay, UnreadTotalDay int
+	// TrustedProxy and ClientIPHeader turn on the api's per-IP limits
+	// (design 3.1); they go to the api with every tenant's limits.
+	TrustedProxy   bool
+	ClientIPHeader string
 }
 
 // Sync is the sync API as a run needs it (syncapi.Client has it).
@@ -666,8 +670,9 @@ func (a *App) limits(t *Tenant, st *tenantState, s booking.Summary) error {
 	return a.saveState(t, st)
 }
 
-// tenantData is one tenant's data push: the slots, the public config and
-// the request IDs that may still get a confirm.
+// tenantData is one tenant's data push: the slots, the public config, the
+// api-only limits (design 3.12) and the request IDs that may still get a
+// confirm.
 func (a *App) tenantData(t *Tenant, st *tenantState) (*syncapi.Public, error) {
 	s := &t.Settings
 	data, err := json.Marshal(struct {
@@ -685,7 +690,11 @@ func (a *App) tenantData(t *Tenant, st *tenantState) (*syncapi.Public, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &syncapi.Public{Kind: "tenant", Name: t.Name, Data: data, Limits: json.RawMessage(`{}`), KnownIDs: ids}, nil
+	limits, err := json.Marshal(syncapi.Limits{Rates: s.Rates(), TrustedProxy: a.Limits.TrustedProxy, ClientIPHeader: a.Limits.ClientIPHeader})
+	if err != nil {
+		return nil, err
+	}
+	return &syncapi.Public{Kind: "tenant", Name: t.Name, Data: data, Limits: limits, KnownIDs: ids}, nil
 }
 
 // keepDays is what the privacy note says (design 3.8): the days after the

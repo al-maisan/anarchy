@@ -67,22 +67,22 @@ func TestHas(t *testing.T) {
 
 func TestExpandRefuses(t *testing.T) {
 	for name, e := range map[string]Encoded{
-		"bad base":   {Base: "x", Len: 30, Runs: [][2]int{{0, 1}}},
-		"bad len":    {Base: "2026-12-21T08:00Z", Len: 5, Runs: [][2]int{{0, 1}}},
-		"long len":   {Base: "2026-12-21T08:00Z", Len: 241, Runs: [][2]int{{0, 1}}},
-		"decreasing": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{60, 1}, {30, 1}}},
-		"zero count": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{0, 0}}},
-		"too many":   {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{0, maxExpand + 1}}},
+		"bad base":   {Base: "x", Len: 30, Runs: [][2]int32{{0, 1}}},
+		"bad len":    {Base: "2026-12-21T08:00Z", Len: 5, Runs: [][2]int32{{0, 1}}},
+		"long len":   {Base: "2026-12-21T08:00Z", Len: 241, Runs: [][2]int32{{0, 1}}},
+		"decreasing": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int32{{60, 1}, {30, 1}}},
+		"zero count": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int32{{0, 0}}},
+		"too many":   {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int32{{0, maxExpand + 1}}},
 		// Sums that would overflow int: the count over two runs, a huge
 		// count alone, the end of a run, an offset past the horizon.
-		"too many in sum": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{0, maxExpand}, {4800000, math.MaxInt}}},
-		"wrapping sum":    {Base: "2026-12-21T08:00Z", Len: 10, Runs: [][2]int{{0, maxExpand}, {maxOffset, math.MaxInt}}},
-		"one more in sum": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{0, maxExpand / 2}, {maxOffset, maxExpand/2 + 1}}},
-		"huge count":      {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{0, math.MaxInt}}},
-		"huge end":        {Base: "2026-12-21T08:00Z", Len: 240, Runs: [][2]int{{math.MaxInt - 10, 2}, {0, 1}}},
-		"far offset":      {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{maxOffset + 1, 1}}},
-		"far last start":  {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{maxOffset - 29, 2}}},
-		"negative offset": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int{{math.MinInt, 1}}},
+		"too many in sum": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int32{{0, maxExpand}, {4800000, math.MaxInt32}}},
+		"wrapping sum":    {Base: "2026-12-21T08:00Z", Len: 10, Runs: [][2]int32{{0, maxExpand}, {maxOffset, math.MaxInt32}}},
+		"one more in sum": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int32{{0, maxExpand / 2}, {maxOffset, maxExpand/2 + 1}}},
+		"huge count":      {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int32{{0, math.MaxInt32}}},
+		"huge end":        {Base: "2026-12-21T08:00Z", Len: 240, Runs: [][2]int32{{math.MaxInt32 - 10, 2}, {0, 1}}},
+		"far offset":      {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int32{{maxOffset + 1, 1}}},
+		"far last start":  {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int32{{maxOffset - 29, 2}}},
+		"negative offset": {Base: "2026-12-21T08:00Z", Len: 30, Runs: [][2]int32{{math.MinInt32, 1}}},
 	} {
 		// check first: a list it lets through could expand for ever.
 		if _, err := e.check(); err == nil {
@@ -102,7 +102,7 @@ func TestExpandRefuses(t *testing.T) {
 	}
 	// The bounds themselves are allowed: maxExpand slots over two runs,
 	// the last slot starting at maxOffset.
-	e := Encoded{Base: "2026-12-21T08:00Z", Len: 10, Runs: [][2]int{{0, maxExpand / 2}, {maxOffset - (maxExpand/2-1)*10, maxExpand / 2}}}
+	e := Encoded{Base: "2026-12-21T08:00Z", Len: 10, Runs: [][2]int32{{0, maxExpand / 2}, {maxOffset - (maxExpand/2-1)*10, maxExpand / 2}}}
 	if ids, err := e.Expand(); err != nil || len(ids) != maxExpand || !e.Has(ids[maxExpand-1]) {
 		t.Fatalf("bounds: %d %v", len(ids), err)
 	}
@@ -118,5 +118,23 @@ func TestParse(t *testing.T) {
 		if _, _, ok := Parse(bad); ok {
 			t.Errorf("%q parsed", bad)
 		}
+	}
+}
+
+// Runs are 32-bit (design 3.4, memory): a pushed value outside that range
+// is refused when decoded, never wrapped.
+func TestRunsOutOfRange(t *testing.T) {
+	for _, v := range []string{"2147483648", "-2147483649", "1e3", "1.5"} {
+		var e Encoded
+		if err := json.Unmarshal([]byte(`{"base":"2026-12-21T08:00Z","len":30,"runs":[[`+v+`,1]]}`), &e); err == nil {
+			t.Errorf("%s decoded as %v", v, e.Runs)
+		}
+	}
+	var e Encoded
+	if err := json.Unmarshal([]byte(`{"base":"2026-12-21T08:00Z","len":30,"runs":[[2147483647,1]]}`), &e); err != nil || e.Runs[0][0] != math.MaxInt32 {
+		t.Fatalf("%v %v", e.Runs, err)
+	}
+	if _, err := e.Expand(); err == nil {
+		t.Error("an offset past maxOffset expanded")
 	}
 }

@@ -36,6 +36,9 @@ const (
 
 var syncKey = bytes.Repeat([]byte{7}, 32)
 
+// testLimits are the default rates of design 3.20, no trusted_proxy.
+var testLimits = json.RawMessage(`{"rates":{"book":10,"confirm":10,"cancel":5,"reschedule":5,"nomail":5},"trusted_proxy":false,"client_ip_header":""}`)
+
 type env struct {
 	t    *testing.T
 	api  *Server
@@ -46,6 +49,8 @@ type env struct {
 	mu    sync.Mutex
 	store *syncapi.Store
 	logs  strings.Builder // what anarchy api would log for rejections
+
+	limits json.RawMessage // pushed for both tenants; testLimits when nil
 }
 
 func newEnv(t *testing.T) *env {
@@ -89,12 +94,25 @@ func (e *env) push(paused []string, generatedAgo time.Duration) {
 	start, _ := time.Parse("2006-01-02T15:04Z", "2026-12-21T09:00Z")
 	enc := slotenc.Encode([]time.Time{start, start.Add(30 * time.Minute)}, 30*time.Minute)
 	data, _ := json.Marshal(map[string]any{"slots": enc, "config": map[string]string{"title": "Anna"}})
+	limits := e.limits
+	if limits == nil {
+		limits = testLimits
+	}
 	for _, n := range []string{anna, bob} {
-		if err := e.core.Push(ctx, &syncapi.Public{Kind: "tenant", Name: n, Data: data, Limits: json.RawMessage(`{}`), KnownIDs: []string{uuid}}); err != nil {
+		if err := e.core.Push(ctx, &syncapi.Public{Kind: "tenant", Name: n, Data: data, Limits: limits, KnownIDs: []string{uuid}}); err != nil {
 			e.t.Fatal(err)
 		}
 	}
 	e.pull()
+}
+
+// refill empties the rate tables, for tests of the caps behind the rates.
+func (e *env) refill() {
+	e.api.mu.Lock()
+	defer e.api.mu.Unlock()
+	for _, t := range []*table{&e.api.rates.tenant, &e.api.rates.global, &e.api.rates.ip} {
+		clear(t.m)
+	}
 }
 
 func (e *env) pull() []syncapi.Pulled {
@@ -269,7 +287,7 @@ func TestChallenge(t *testing.T) {
 	}
 	// A restart (a new key) voids old challenges.
 	other, _ := newPoW(time.Now)
-	if err := other.verify(e.solve(anna, "book"), anna, "book"); err == nil {
+	if _, err := other.verify(e.solve(anna, "book"), anna, "book"); err == nil {
 		t.Error("a challenge of another process verified")
 	}
 }
@@ -492,6 +510,7 @@ func TestWrongSolutionsKeepNoSlot(t *testing.T) {
 		var c altcha.Challenge
 		json.Unmarshal([]byte(body), &c)
 		b, _ := json.Marshal(altcha.Payload{Challenge: c, Solution: altcha.Solution{Counter: 1, DerivedKey: strings.Repeat("00", 32)}})
+		e.refill() // more than the rate: the proof's cache is tested here
 		if code, _ := e.do("POST", "/api/"+anna+"/book", ct, bookBody(slot, base64.StdEncoding.EncodeToString(b))); code != 400 {
 			t.Fatalf("junk %d: %d", i, code)
 		}
@@ -567,6 +586,7 @@ func TestNoMailJunkKeepsBooking(t *testing.T) {
 	for i := 0; i < syncapi.BacklogPerTenant; i++ {
 		e.now = e.now.Add(4 * time.Second) // under the hard-proof rate, within the 120 s since the pull
 		b, _ := json.Marshal(map[string]string{"token": nm.Token(fmt.Sprintf("junk%d@example.org", i)), "altcha": e.solve(anna, "nomail")})
+		e.refill() // more than the rate: the backlog is tested here
 		if code, body := e.do("POST", "/api/"+anna+"/nomail", ct, b); code != 202 {
 			t.Fatalf("junk %d: %d %s", i, code, body)
 		}

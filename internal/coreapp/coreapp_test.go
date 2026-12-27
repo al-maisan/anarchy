@@ -180,6 +180,7 @@ func newRig(t *testing.T) *rig {
 		days[i] = [][2]int{{0, 24 * 60}}
 	}
 	set := config.Settings{Title: "Office hours", DisplayName: "Anna", TimeZone: "UTC", NoticeAddress: "anna@example.org",
+		RateBook: 10, RateConfirm: 10, RateCancel: 5, RateReschedule: 5, RateNoMail: 5,
 		BookingSharePercent: 50, BookingsPerDay: 10, BookingsPerWeek: 30, ConfirmMailsDay: 4, MailsDay: 12}
 	ten := &Tenant{Name: anna, Settings: set, Cal: g.cal, Book: booking.Tenant{
 		Name: anna, Title: set.Title, DisplayName: set.DisplayName, Sender: "booking@example.org",
@@ -1049,4 +1050,52 @@ func must(s string, err error) string {
 		panic(err)
 	}
 	return s
+}
+
+// Core pushes each tenant's api-only limits (design 3.12): its rates and
+// the operator's trusted_proxy and client IP header.
+func TestPushedLimits(t *testing.T) {
+	g := newRig(t)
+	g.app.Tenants[0].Settings.RateBook = 15
+	g.app.Limits.TrustedProxy, g.app.Limits.ClientIPHeader = true, "X-Real-IP"
+	g.run(t)
+	_, pub, ok := g.api.Tenant(anna)
+	if !ok || pub == nil {
+		t.Fatal("no data in the api")
+	}
+	l, err := syncapi.ParseLimits(pub.Limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (syncapi.Limits{Rates: syncapi.Rates{Book: 15, Confirm: 10, Cancel: 5, Reschedule: 5, NoMail: 5}, TrustedProxy: true, ClientIPHeader: "X-Real-IP"}); *l != want {
+		t.Errorf("limits %+v, want %+v", *l, want)
+	}
+}
+
+// A quiet tenant does not go stale while another fills its backlog every
+// run (design 3.9, 3.16): it gets its slot refresh when due, and the push
+// carries its fresh generated_at.
+func TestQuietTenantFresh(t *testing.T) {
+	g := newRig(t)
+	quiet := *g.app.Tenants[0]
+	quiet.Name = "cara-q1w2e3"
+	quiet.Book.Name, quiet.Book.Busy, quiet.Book.Bookings = quiet.Name, quiet.Name+"/calendar", quiet.Name+"/bookings"
+	g.app.Tenants = Sorted(append(g.app.Tenants, &quiet))
+	g.run(t)
+	for run := range 8 { // past one slot refresh (5 min)
+		for i := range syncapi.BacklogPerTenant {
+			nonce, _ := syncapi.NewNonce()
+			id, _ := keys.NewRequestID()
+			if err := g.api.Add(&syncapi.Entry{Type: syncapi.TypeBook, Tenant: anna, Nonce: nonce, ID: id, Slot: "2026-12-21T09:00Z/30",
+				Name: "Guest", Email: fmt.Sprintf("g%d-%d@example.org", run, i)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		g.now = g.now.Add(time.Minute)
+		g.run(t)
+		st, _, ok := g.api.Tenant(quiet.Name)
+		if age := g.now.UnixMilli() - st.GeneratedAt; !ok || age > g.app.Refresh.Milliseconds() {
+			t.Fatalf("run %d: the quiet tenant's slots are %d ms old", run, age)
+		}
+	}
 }
