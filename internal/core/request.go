@@ -38,7 +38,10 @@ type Request struct {
 
 // Store keeps the request state of one tenant in
 // <state>/tenants/<name>/requests/<id>.json.
-type Store struct{ dir string }
+type Store struct {
+	dir    string
+	writes int // durable changes made through this Store (design 3.16: progress)
+}
 
 var tenantRe = regexp.MustCompile(`^[a-z0-9-]{3,30}$`)
 
@@ -72,8 +75,15 @@ func (s *Store) Save(r *Request) error {
 	if len(b) > maxRequestFile {
 		return errors.New("save: request state too large")
 	}
-	return writeAtomic(s.dir, r.ID+".json", b)
+	if err := writeAtomic(s.dir, r.ID+".json", b); err != nil {
+		return err
+	}
+	s.writes++
+	return nil
 }
+
+// Writes counts the request files this Store wrote or deleted.
+func (s *Store) Writes() int { return s.writes }
 
 // ErrNewerState: the file was written by a newer build. ErrOlderState: by
 // an older one, and not migrated yet.
@@ -143,5 +153,6 @@ func (s *Store) Delete(id string) error {
 	if err := os.Remove(p); err != nil {
 		return err
 	}
+	s.writes++
 	return syncDir(s.dir)
 }

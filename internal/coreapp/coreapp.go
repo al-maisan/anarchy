@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/al-maisan/anarchy/internal/booking"
+	"github.com/al-maisan/anarchy/internal/caldav"
 	"github.com/al-maisan/anarchy/internal/config"
 	"github.com/al-maisan/anarchy/internal/core"
 	"github.com/al-maisan/anarchy/internal/keys"
@@ -34,6 +35,11 @@ import (
 // mail in flight is not cut by it.
 const sendShare = 5 * time.Second
 
+// sendLimit is the longest a tenant's share may run: its share and one
+// mail in flight. A stop that finds a share older than this leaves its
+// marker (design 3.16).
+const sendLimit = sendShare + mail.SendTimeout
+
 // Pause reasons set here (design 3.18). config: the settings or the
 // service password do not fit, the page is off and its entries wait.
 // clock: core saw a clock step (design 3.13), every page is off until
@@ -41,11 +47,20 @@ const sendShare = 5 * time.Second
 // the state quota (design 3.16), new requests stop, the rest goes on.
 // manual: the operator's `anarchy tenant pause`, new bookings off until
 // `anarchy tenant resume`.
+// error: the tenant is on hold after a killed run (design 3.16).
 const (
 	PauseConfig = "config"
 	PauseClock  = "clock"
 	PauseQuota  = "quota"
 	PauseManual = "manual"
+	PauseHold   = "error"
+)
+
+// Failing tenants (design 3.16): the clock of slots that stay unrefreshed,
+// and how often a tenant's "tenant failing" alert may repeat.
+const (
+	failingAfter = 6 * time.Hour
+	failingEvery = 24 * time.Hour
 )
 
 // Limits are the global numbers of design 3.18 and 3.20.
@@ -93,6 +108,7 @@ type App struct {
 	DNS      mail.Resolver
 	NoMail   *keys.NoMail
 	Now      func() time.Time
+	Boot     core.Boot // this run's boot, for the holds of killed runs
 	NewID    func() (string, error)
 	Log      io.Writer // counts and tenant labels only
 	Limits   Limits
@@ -112,6 +128,10 @@ type App struct {
 	order  []*Tenant
 	pushed map[string]bool // tenants whose data the api holds as of this run's push
 	clock  bool            // this run saw a clock step: it only tells the api
+	held   map[string]bool // tenants on hold after a killed run
+	states map[string]*tenantState
+	cut    bool            // a calendar read was cut at its cap: no more turns in this run
+	tried  map[string]bool // tenants that got a turn in this run
 }
 
 // Run does one run (the caller holds core's lock).
@@ -127,6 +147,10 @@ func (a *App) Run(ctx context.Context) (core.Report, error) {
 	}
 	if n := len(a.Adding); n > 0 {
 		fmt.Fprintf(a.Log, "anarchy core: tenants whose tenant add has not finished: %d, no page (see anarchy check)\n", n)
+	}
+	a.cut, a.tried = false, map[string]bool{}
+	if err := a.holds(); err != nil {
+		return core.Report{}, err
 	}
 	ok, err := core.CheckClock(a.StateDir, a.Now())
 	if err != nil {
@@ -165,8 +189,9 @@ func (a *App) Run(ctx context.Context) (core.Report, error) {
 		Intake: in,
 		Source: a.Sync,
 		Order:  func() []string { return names },
+		Due:    func(name string, es []core.Pending) bool { return a.due(known[name], es) },
 		Turn: func(ctx context.Context, name string, es []core.Pending) error {
-			err := a.turn(ctx, known[name], es)
+			err := a.marked(ctx, known[name], es)
 			if err != nil {
 				// The error may hold the tenant's name (a CalDAV URL): logs carry
 				// labels and counts only (design 3.8, 3.14).
@@ -177,19 +202,63 @@ func (a *App) Run(ctx context.Context) (core.Report, error) {
 			}
 			return err
 		},
-		Push: a.push,
+		Push: func(ctx context.Context) error {
+			a.missed() // after the turns, before the push carries the states
+			return a.push(ctx)
+		},
 		Send: a.send,
 	})
 	return rep, nil
 }
 
-// rotate gives this run's order of the working tenants: a start that moves
-// by one each run (design 3.16), kept in run.json.
-func (a *App) rotate() ([]*Tenant, error) {
-	var good []*Tenant
+// holds turns the marker of a killed run into a hold of its tenant and
+// finds the tenants on hold (design 3.16). A hold that cannot be read
+// holds (fail closed).
+func (a *App) holds() error {
+	name, err := core.TakeMarker(a.StateDir, func(n string) error { return core.PutHold(a.StateDir, n, a.Boot) })
+	switch {
+	case errors.Is(err, core.ErrBadMarker):
+		fmt.Fprintf(a.Log, "anarchy core: %v\n", err)
+	case err != nil:
+		return err
+	case name != "":
+		fmt.Fprintf(a.Log, "anarchy core: %s: alert tenant_hold: a killed run was working on it; nothing is done for it for 1 hour (boot time) or until a reboot\n", a.NoMail.Label(name))
+	}
+	a.held = map[string]bool{}
 	for _, t := range a.Tenants {
-		if t.Err == nil {
-			good = append(good, t)
+		held, ended, err := core.Held(a.StateDir, t.Name, a.Boot)
+		if err != nil {
+			fmt.Fprintf(a.Log, "anarchy core: %s: hold record unreadable: held\n", a.label(t))
+			held = true
+		}
+		if ended {
+			fmt.Fprintf(a.Log, "anarchy core: %s: hold ended\n", a.label(t))
+		}
+		a.held[t.Name] = held
+	}
+	return nil
+}
+
+// rotate gives this run's order of the working tenants that are not on
+// hold: a start that moves by one each run (design 3.16), kept in
+// run.json; the tenants whose last read was cut come last, in the same
+// rotation, so a cold calendar cannot end the reads of the others every
+// time. It loads their states.
+func (a *App) rotate() ([]*Tenant, error) {
+	a.states = map[string]*tenantState{}
+	var good, last []*Tenant
+	for _, t := range a.Tenants {
+		if t.Err != nil || a.held[t.Name] {
+			continue
+		}
+		st, err := a.loadState(t)
+		if err == nil {
+			a.states[t.Name] = st
+		}
+		if err == nil && st.Last {
+			last = append(last, t)
+		} else {
+			good = append(good, t) // a broken state: its turn reports it
 		}
 	}
 	var st struct {
@@ -204,12 +273,18 @@ func (a *App) rotate() ([]*Tenant, error) {
 			return nil, errors.New("run.json is malformed")
 		}
 	}
-	if len(good) == 0 {
+	if len(good)+len(last) == 0 {
 		return nil, nil
 	}
-	k := st.Next % len(good)
-	out := append(append([]*Tenant{}, good[k:]...), good[:k]...)
-	st.Next = (k + 1) % len(good)
+	turn := func(ts []*Tenant) []*Tenant {
+		if len(ts) == 0 {
+			return nil
+		}
+		k := st.Next % len(ts)
+		return append(append([]*Tenant{}, ts[k:]...), ts[:k]...)
+	}
+	out := append(turn(good), turn(last)...)
+	st.Next = (st.Next + 1) % (len(good) + len(last))
 	b, err := json.Marshal(st)
 	if err != nil {
 		return nil, err
@@ -229,6 +304,12 @@ type tenantState struct {
 	Manual      bool            `json:"manual,omitempty"`    // the operator's pause (anarchy tenant pause)
 	Pushed      string          `json:"pushed,omitempty"`
 	Limits      []string        `json:"limits,omitempty"` // pause reasons from the limits, as of the last push
+	// The small marks of failing turns (design 3.16).
+	WaitMS    int64 `json:"wait_ms,omitempty"`    // the last turn that failed so that it waits for the next slot refresh
+	FailedMS  int64 `json:"failed_ms,omitempty"`  // the last failed turn since the last slot refresh; 0: none
+	Last      bool  `json:"last,omitempty"`       // a read of it was cut: tried last until one works
+	ClockMS   int64 `json:"clock_ms,omitempty"`   // start of the clock of unrefreshed slots; 0: off
+	FailingMS int64 `json:"failing_ms,omitempty"` // the last "tenant failing" alert
 }
 
 // paused lists the pause reasons kept in the tenant's state, sorted; each
@@ -305,23 +386,25 @@ func (a *App) store(t *Tenant) (*core.Store, error) { return core.OpenStore(a.St
 // refresh and the gone-event pass on its read; a booking, a cancel, a
 // started or decided move and a move whose event was gone refresh at
 // once, so the page drops or offers the slots.
-func (a *App) turn(ctx context.Context, t *Tenant, es []core.Pending) error {
-	if t == nil || t.Err != nil {
-		return nil // page off: its entries wait
-	}
-	st, err := a.loadState(t)
-	if err != nil {
-		return err
-	}
+//
+// It returns the request files written or deleted and whether the slot
+// data was written: the progress of design 3.16.
+func (a *App) turn(ctx context.Context, t *Tenant, st *tenantState, es []core.Pending) (writes int, refreshed bool, err error) {
 	now := a.Now()
 	due := now.Sub(time.UnixMilli(st.RefreshedMS)) >= a.Refresh
 	if !due && len(es) == 0 {
-		return nil
+		return 0, false, nil
 	}
 	store, err := a.store(t)
 	if err != nil {
-		return err
+		return 0, false, err
 	}
+	defer func() { writes = store.Writes() }()
+	return 0, false, a.turnOn(ctx, t, st, store, es, due, &refreshed)
+}
+
+func (a *App) turnOn(ctx context.Context, t *Tenant, st *tenantState, store *core.Store, es []core.Pending, due bool, refreshed *bool) error {
+	var err error
 	if es, err = a.quota(t, store, es); err != nil {
 		return err
 	}
@@ -367,9 +450,11 @@ func (a *App) turn(ctx context.Context, t *Tenant, es []core.Pending) error {
 		return err // the page goes stale; tried again next run
 	}
 	st.RefreshedMS, st.Slots, st.Pause, st.Quota = a.Now().UnixMilli(), enc, pause, full
+	st.Last, st.ClockMS, st.FailedMS, st.WaitMS = false, 0, 0, 0 // a read of it worked; its slots are fresh
 	if err := a.saveState(t, st); err != nil {
 		return err
 	}
+	*refreshed = true
 	if err := a.gone(ctx, t, &m, st, seen); err != nil {
 		return err
 	}
@@ -377,6 +462,130 @@ func (a *App) turn(ctx context.Context, t *Tenant, es []core.Pending) error {
 		return nil
 	}
 	return a.retain(ctx, t, store, st)
+}
+
+// due reports whether a tenant gets a turn (design 3.16): when its slot
+// refresh is due or entries wait. Never while its settings do not load,
+// while it is on hold, or after a read in this run was cut (the cold cache
+// rule). After a failed turn that waits, entries wait for the next slot
+// refresh too.
+func (a *App) due(t *Tenant, es []core.Pending) bool {
+	if t == nil || t.Err != nil || a.held[t.Name] || a.cut {
+		return false
+	}
+	st := a.states[t.Name]
+	if st == nil {
+		return true // its state does not load: the turn reports it
+	}
+	if a.Now().Sub(time.UnixMilli(max(st.RefreshedMS, st.WaitMS))) >= a.Refresh {
+		return true
+	}
+	return len(es) > 0 && st.WaitMS == 0
+}
+
+var errPanic = errors.New("panic")
+
+// marked runs one turn and keeps the marks of design 3.16. A parse error,
+// a cap, a panic, a call cut at its cap and a deadline hit without
+// progress end the turn, which then waits for the next slot refresh; a cut
+// also ends the run's reads and puts the tenant last. A turn that ran out
+// of time after progress, or that the end of the turns phase or a stop
+// cut short, is no error: it goes on in the next run. Any other error
+// (Radicale down, a state file) is tried again in the next run. The clock
+// of unrefreshed slots starts at a failed turn when another tenant's slots
+// were refreshed before this tenant's next failed turn: so it starts at
+// the first failed turn of a tenant that fails alone, and never in an
+// outage that every tenant shares.
+func (a *App) marked(ctx context.Context, t *Tenant, es []core.Pending) (err error) {
+	a.tried[t.Name] = true
+	st := a.states[t.Name]
+	if st == nil {
+		_, err := a.loadState(t)
+		return err
+	}
+	var writes int
+	var refreshed bool
+	func() {
+		defer func() {
+			if v := recover(); v != nil {
+				err = errPanic
+			}
+		}()
+		writes, refreshed, err = a.turn(ctx, t, st, es)
+	}()
+	if err == nil {
+		return nil
+	}
+	cut, data := errors.Is(err, caldav.ErrCut), errors.Is(err, caldav.ErrData) || errors.Is(err, errPanic)
+	late := ctx.Err() != nil && !cut
+	switch {
+	case late && (writes > 0 || refreshed):
+		return nil // progress: it resumes from the recorded state
+	case late && !errors.Is(context.Cause(ctx), core.ErrTurnDeadline):
+		return nil // not its own deadline: the phase ended or a stop came
+	}
+	if cut || data || late {
+		st.WaitMS = a.Now().UnixMilli()
+	}
+	if cut {
+		a.cut, st.Last = true, true
+	}
+	a.failed(t, st, data)
+	if serr := a.saveState(t, st); serr != nil {
+		return errors.Join(err, serr)
+	}
+	return err
+}
+
+// failed keeps the clock of unrefreshed slots at a try that did not
+// refresh the tenant's slots (a failed turn, or a due turn that did not
+// run) and raises "tenant failing" (at most once a day) for broken data
+// or a panic, or after 6 hours on the clock.
+func (a *App) failed(t *Tenant, st *tenantState, data bool) {
+	now := a.Now().UnixMilli()
+	if st.ClockMS == 0 && st.FailedMS != 0 && a.refreshedSince(t.Name, st.FailedMS) {
+		st.ClockMS = st.FailedMS
+	}
+	st.FailedMS = now
+	why := ""
+	switch {
+	case data:
+		why = "its calendar data breaks a rule, or a panic"
+	case st.ClockMS != 0 && now-st.ClockMS >= failingAfter.Milliseconds():
+		why = "slots unrefreshed for 6 hours"
+	}
+	if why != "" && now-st.FailingMS >= failingEvery.Milliseconds() {
+		st.FailingMS = now
+		fmt.Fprintf(a.Log, "anarchy core: %s: alert tenant_failing: %s\n", a.label(t), why)
+	}
+}
+
+// missed runs the clock for the tenants whose slot refresh was due but
+// that got no turn in this run (after a cut, or the turns phase ended
+// first): a tenant that never gets its turn is failing too, whatever the
+// cause (design 3.16).
+func (a *App) missed() {
+	for _, t := range a.order {
+		st := a.states[t.Name]
+		if st == nil || a.tried[t.Name] || a.Now().Sub(time.UnixMilli(max(st.RefreshedMS, st.WaitMS))) < a.Refresh {
+			continue
+		}
+		a.failed(t, st, false)
+		if err := a.saveState(t, st); err != nil {
+			fmt.Fprintf(a.Log, "anarchy core: %s: state unreadable\n", a.label(t))
+		}
+	}
+}
+
+// refreshedSince reports whether another tenant's slots were refreshed
+// after ms.
+func (a *App) refreshedSince(name string, ms int64) bool {
+	for n, st := range a.states {
+		if n != name && st.RefreshedMS > ms {
+			return true
+		}
+	}
+	return false
 }
 
 // gone runs the gone-event pass (design 3.13) on the refresh's read of the
@@ -493,6 +702,9 @@ func (a *App) push(ctx context.Context) error {
 		ts := syncapi.TenantState{Name: t.Name, Paused: []string{}}
 		if a.clock {
 			ts.Paused = append(ts.Paused, PauseClock)
+		}
+		if a.held[t.Name] {
+			ts.Paused = append(ts.Paused, PauseHold)
 		}
 		st := states[t]
 		if st != nil && !a.clock {
@@ -709,7 +921,8 @@ func (a *App) keepDays(t *Tenant) int {
 	return int((a.Retain.Requests + day - 1) / day)
 }
 
-// send is the send phase: the tenants in this run's order, each up to its
+// send is the send phase: the tenants in this run's order (none on hold),
+// each up to its
 // share. A relay that refuses the session ends the phase. The day's
 // service-wide address counts are written at its end.
 func (a *App) send(ctx context.Context) (err error) {
@@ -719,6 +932,8 @@ func (a *App) send(ctx context.Context) (err error) {
 		}
 	}()
 	var first error
+	m := core.NewMarker(ctx, a.StateDir, sendLimit)
+	defer m.Stop()
 	for _, t := range a.order {
 		if ctx.Err() != nil {
 			break
@@ -730,6 +945,12 @@ func (a *App) send(ctx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
+		if err := m.Begin(t.Name); err != nil { // without its marker a hang would not be caught
+			if first == nil {
+				first = fmt.Errorf("%s: marker: %w", a.label(t), err)
+			}
+			continue
+		}
 		reply := t.Settings.ReplyTo
 		if reply == "" {
 			reply = t.Book.Sender
@@ -738,6 +959,9 @@ func (a *App) send(ctx context.Context) (err error) {
 			IDDomain: a.IDDomain, NoMail: a.NoMail, Store: store, Relay: a.Relay, DNS: a.DNS, Now: a.Now,
 			Budget: a.budget, Guard: a.shared}
 		rep, err := o.Send(ctx, a.Now().Add(sendShare))
+		if merr := m.End(); merr != nil && first == nil {
+			first = fmt.Errorf("%s: marker: %w", a.label(t), merr)
+		}
 		if rep.Sent+rep.Unknown+rep.Ended+rep.Waiting > 0 {
 			fmt.Fprintf(a.Log, "anarchy core: %s: mails sent %d, unknown %d, ended %d (never-mail %d, past %d, stale %d, address cap %d), over budget %d\n",
 				a.label(t), rep.Sent, rep.Unknown, rep.Ended, rep.NoMail, rep.Past, rep.Stale, rep.AddressCap, rep.Waiting)

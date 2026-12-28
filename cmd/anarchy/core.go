@@ -50,6 +50,10 @@ func runCore(args []string, stdout, stderr io.Writer) int {
 	if !filepath.IsAbs(state) || strings.Contains(state, ":") || !filepath.IsAbs(creds) {
 		return fail(errors.New("STATE_DIRECTORY (one path) and CREDENTIALS_DIRECTORY must be absolute paths"))
 	}
+	boot, err := core.NewBoot(os.Getenv("ANARCHY_BOOT_ID")) // for the holds of killed runs (design 3.16)
+	if err != nil {
+		return fail(err)
+	}
 	unlock, err := core.Lock(filepath.Join(state, "lock"))
 	if errors.Is(err, core.ErrLocked) {
 		fmt.Fprintln(stdout, "anarchy core: another run holds the lock")
@@ -63,7 +67,7 @@ func runCore(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(labelled(creds, err))
 	}
-	app.Log = stdout
+	app.Log, app.Boot = stdout, boot
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	r, err := app.Run(ctx)

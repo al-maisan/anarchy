@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -188,30 +189,85 @@ func TestClient(t *testing.T) {
 	}
 }
 
+// TestHostileServer: every bad answer is an error of the right class
+// (design 3.16): a call held past its cap is ErrCut (also while the body
+// is read), a broken or oversized answer ErrData, anything else neither.
 func TestHostileServer(t *testing.T) {
-	for name, h := range map[string]http.HandlerFunc{
-		"redirect": func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/elsewhere", http.StatusFound) },
-		"404":      func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) },
-		"200":      func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(multistatus())) },
-		"huge": func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(207)
-			w.Write([]byte(strings.Repeat("x", maxAnswer+1)))
-		},
-		"malformed": func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(207); w.Write([]byte("<a>")) },
-		"slow": func(w http.ResponseWriter, r *http.Request) {
-			w.WriteHeader(207)
+	slow := func(status int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			if status == 0 {
+				time.Sleep(2 * time.Second) // no header at all
+				return
+			}
+			w.WriteHeader(status)
 			w.(http.Flusher).Flush()
 			time.Sleep(2 * time.Second)
-		},
+		}
+	}
+	for name, c := range map[string]struct {
+		h     http.HandlerFunc
+		class error // nil: neither
+	}{
+		"redirect": {func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/elsewhere", http.StatusFound) }, nil},
+		"404":      {func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(404) }, nil},
+		"503":      {func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(503) }, nil},
+		"200":      {func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(multistatus())) }, nil},
+		"huge": {func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(207)
+			w.Write([]byte(strings.Repeat("x", maxAnswer+1)))
+		}, ErrData},
+		"malformed": {func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(207); w.Write([]byte("<a>")) }, ErrData},
+		"bad event": {func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(207)
+			w.Write([]byte(multistatus("BEGIN:VCALENDAR")))
+		}, ErrData},
+		"slow body": {slow(207), ErrCut},
+		"no header": {slow(0), ErrCut},
 	} {
-		ts := httptest.NewServer(h)
-		c, _ := NewClient(ts.URL, "svc_anna", "pw")
-		c.hc.Timeout = 300 * time.Millisecond
+		ts := httptest.NewServer(c.h)
+		cl, _ := NewClient(ts.URL, "svc_anna", "pw")
+		cl.limit = 300 * time.Millisecond
 		start := time.Now()
-		if _, err := c.Query(context.Background(), "anna/calendar", time.Now(), time.Now()); err == nil || time.Since(start) > time.Second {
+		_, err := cl.Query(context.Background(), "anna/calendar", time.Now(), time.Now())
+		if err == nil || time.Since(start) > time.Second {
 			t.Errorf("%s: %v after %v", name, err, time.Since(start))
 		}
+		for _, k := range []error{ErrCut, ErrData} {
+			if errors.Is(err, k) != (k == c.class) {
+				t.Errorf("%s: %v: class %v, want %v", name, err, k, c.class)
+			}
+		}
 		ts.Close()
+	}
+}
+
+// TestCallerDeadlineIsNoCut: a call ended by the caller's own deadline
+// (the turn's) is not a cut at the cap; the same on the object calls,
+// whose oversized answers are ErrData.
+func TestCallerDeadlineIsNoCut(t *testing.T) {
+	var huge atomic.Bool
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if huge.Load() {
+			w.Header().Set("ETag", `"1"`)
+			w.Write([]byte(strings.Repeat("x", maxObject+1)))
+			return
+		}
+		time.Sleep(time.Second)
+	}))
+	defer ts.Close()
+	cl, _ := NewClient(ts.URL, "svc_anna", "pw")
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := cl.Query(ctx, "anna/calendar", time.Now(), time.Now()); err == nil || errors.Is(err, ErrCut) || errors.Is(err, ErrData) {
+		t.Errorf("caller's deadline: %v", err)
+	}
+	cl.limit = 100 * time.Millisecond
+	if _, err := cl.Get(context.Background(), "anna/bookings", "x.ics"); !errors.Is(err, ErrCut) {
+		t.Errorf("GET held past the cap: %v", err)
+	}
+	huge.Store(true)
+	if _, err := cl.Get(context.Background(), "anna/bookings", "x.ics"); !errors.Is(err, ErrData) || errors.Is(err, ErrCut) {
+		t.Errorf("GET too large: %v", err)
 	}
 }
 

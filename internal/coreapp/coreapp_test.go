@@ -45,12 +45,23 @@ type fakeCal struct {
 	putErr  error // the answer of If-Match PUTs; GETs fail after it
 	reads   int
 	gets    int
+	err     error // Query's answer, when set
+	block   bool  // Query waits for the end of its context
+	panics  bool
 }
 
-func (f *fakeCal) Query(_ context.Context, c string, from, to time.Time) ([]caldav.Event, error) {
+func (f *fakeCal) Query(ctx context.Context, c string, from, to time.Time) ([]caldav.Event, error) {
 	f.reads++
-	if f.down {
+	switch {
+	case f.down:
 		return nil, errors.New("down")
+	case f.err != nil:
+		return nil, f.err
+	case f.block:
+		<-ctx.Done()
+		return nil, ctx.Err()
+	case f.panics:
+		panic("broken data")
 	}
 	if c != anna+"/bookings" {
 		return nil, nil
@@ -193,6 +204,7 @@ func newRig(t *testing.T) *rig {
 		Quota: 150, Retain: booking.Retention{Requests: 30 * 24 * time.Hour, Unconfirmed: 2 * 24 * time.Hour},
 		Tenants: []*Tenant{ten, broken}, Sync: sc, Relay: g.relay, DNS: dns{}, NoMail: nm,
 		Now: func() time.Time { return g.now }, NewID: keys.NewRequestID, Log: io.Discard,
+		Boot:   core.Boot{ID: bootA, Up: time.Hour},
 		Limits: Limits{ConfirmDay: 100, TotalDay: 280, AddressDay: 6}}
 	return g
 }

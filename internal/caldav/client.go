@@ -31,11 +31,25 @@ const (
 	maxObjects  = 20000
 )
 
+// Errors a run tells apart (design 3.16). ErrCut: a call was cut at its
+// cap (Deadline) while the caller's context was still live: a cold cache
+// or a busy Radicale, not the tenant's fault by itself. ErrData: an answer
+// broke a parse rule or a cap: the tenant's calendar data is at fault.
+// Every other error (no connection, a status, the caller's deadline) is
+// neither.
+var (
+	ErrCut  = errors.New("caldav: call cut at its cap")
+	ErrData = errors.New("caldav: the calendar data breaks a rule")
+)
+
+func dataErr(err error) error { return fmt.Errorf("%w: %w", ErrData, err) }
+
 // Client talks to one Radicale as one service user.
 type Client struct {
 	base       *url.URL
 	user, pass string
 	hc         *http.Client
+	limit      time.Duration // the call cap
 }
 
 // NewClient checks the URL (https, or http to a loopback address).
@@ -53,13 +67,12 @@ func NewClient(rawURL, user, pass string) (*Client, error) {
 	if user == "" || pass == "" {
 		return nil, errors.New("caldav: no credentials")
 	}
-	return &Client{base: u, user: user, pass: pass, hc: &http.Client{
+	return &Client{base: u, user: user, pass: pass, limit: Deadline, hc: &http.Client{
 		Transport: &http.Transport{
 			Proxy:                  nil,
 			DisableCompression:     true,
 			MaxResponseHeaderBytes: 16 << 10,
 		},
-		Timeout:       Deadline,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }
@@ -102,24 +115,53 @@ func (c *Client) Query(ctx context.Context, collection string, from, to time.Tim
 	if err != nil {
 		return nil, err
 	}
-	req.SetBasicAuth(c.user, c.pass)
 	req.Header.Set("Depth", "1")
 	req.Header.Set("Content-Type", "application/xml; charset=utf-8")
-	resp, err := c.hc.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("caldav: %w", err)
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
+	code, _, b, err := c.call(ctx, req, maxAnswer)
 	switch {
 	case err != nil:
-		return nil, fmt.Errorf("caldav: %w", err)
-	case len(b) > maxAnswer:
-		return nil, errors.New("caldav: answer too large")
-	case resp.StatusCode != http.StatusMultiStatus:
-		return nil, fmt.Errorf("caldav: status %d", resp.StatusCode)
+		return nil, err
+	case code != http.StatusMultiStatus:
+		return nil, fmt.Errorf("caldav: status %d", code)
 	}
-	return ParseMultistatus(b)
+	evs, err := ParseMultistatus(b)
+	if err != nil {
+		return nil, dataErr(err)
+	}
+	return evs, nil
+}
+
+// call sends one request as the service user under the call cap (limit) and reads
+// at most max bytes of the answer; the cap covers the body too. It returns
+// status, ETag (empty when odd) and body.
+func (c *Client) call(ctx context.Context, req *http.Request, max int) (int, string, []byte, error) {
+	cctx, cancel := context.WithTimeout(ctx, c.limit)
+	defer cancel()
+	req = req.WithContext(cctx)
+	req.SetBasicAuth(c.user, c.pass)
+	cut := func(err error) error {
+		if ctx.Err() == nil && errors.Is(cctx.Err(), context.DeadlineExceeded) {
+			return fmt.Errorf("%w: %w", ErrCut, err)
+		}
+		return fmt.Errorf("caldav: %w", err)
+	}
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return 0, "", nil, cut(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, int64(max)+1))
+	switch {
+	case err != nil:
+		return 0, "", nil, cut(err)
+	case len(b) > max:
+		return 0, "", nil, dataErr(errors.New("caldav: answer too large"))
+	}
+	etag := resp.Header.Get("ETag")
+	if etag != "" && !etagRe.MatchString(etag) {
+		etag = "" // an odd ETag is never sent back in If-Match
+	}
+	return resp.StatusCode, etag, b, nil
 }
 
 // ParseMultistatus reads every calendar-data of a multistatus answer and

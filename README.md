@@ -77,9 +77,10 @@ them:
   pauses pages. Until then watch core's journal for lines with `alert`,
   and for the two fault lines that have no alert kind: `incoming: N
   copies cannot be read or removed` (a request that core took from the
-  api but cannot read: it waits until you fix the file) and `temp files
-  of a killed run: not all removed`
-  (`journalctl -u anarchy-core | grep -E 'alert|incoming:|temp files'`).
+  api but cannot read: it waits until you fix the file), `temp files
+  of a killed run: not all removed` and `marker of a killed run without
+  a tenant name: removed`
+  (`journalctl -u anarchy-core | grep -E 'alert|incoming:|temp files|marker'`).
 - The firewall watchdog ([#37]) and the "core stalled" check ([#33]):
   nothing reloads missing firewall rules or tells you that core stopped
   running.

@@ -54,8 +54,10 @@ In this order, as root:
 1. `systemctl stop anarchy-core.timer`, then wait until `anarchy-core.service`
    is no longer active (no run may start on the old files).
 2. Install the new binary and the example files of the release (at least
-   `tmpfiles.d/anarchy.conf` with `systemd-tmpfiles --create`, and
-   `scripts/anarchyctl`).
+   `tmpfiles.d/anarchy.conf` with `systemd-tmpfiles --create`,
+   `scripts/anarchyctl` and `systemd/anarchy-core.service`, then
+   `systemctl daemon-reload`). Core refuses to run without the boot ID
+   the unit passes since #28 (`Environment=ANARCHY_BOOT_ID=%b`).
 3. `anarchyctl migrate --copy-to /var/lib/anarchy-migrate/<new name>`: it
    copies every file it changes there first. The copies hold guest data.
 4. `systemctl restart anarchy-api.service`, then `systemctl start anarchy-core.timer`.

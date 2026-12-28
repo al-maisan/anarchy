@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -49,27 +48,11 @@ func (c *Client) do(ctx context.Context, method, target string, body string, hdr
 	if err != nil {
 		return 0, "", "", err
 	}
-	req.SetBasicAuth(c.user, c.pass)
 	for k, v := range hdr {
 		req.Header.Set(k, v)
 	}
-	resp, err := c.hc.Do(req)
-	if err != nil {
-		return 0, "", "", fmt.Errorf("caldav: %w", err)
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxObject+1))
-	if err != nil {
-		return 0, "", "", fmt.Errorf("caldav: %w", err)
-	}
-	if len(b) > maxObject {
-		return 0, "", "", errors.New("caldav: answer too large")
-	}
-	etag := resp.Header.Get("ETag")
-	if etag != "" && !etagRe.MatchString(etag) {
-		etag = "" // an odd ETag is never sent back in If-Match
-	}
-	return resp.StatusCode, etag, string(b), nil
+	code, etag, b, err := c.call(ctx, req, maxObject)
+	return code, etag, string(b), err
 }
 
 // Get reads one object. A 404 is ErrNotFound; any other status but 200,

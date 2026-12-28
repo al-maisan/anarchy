@@ -60,6 +60,7 @@ func coreEnv(t *testing.T) (etc, creds, state string) {
 	t.Cleanup(func() { etcDir = old })
 	t.Setenv("STATE_DIRECTORY", state)
 	t.Setenv("CREDENTIALS_DIRECTORY", creds)
+	t.Setenv("ANARCHY_BOOT_ID", "0123456789abcdef0123456789abcdef")
 	return etc, creds, state
 }
 
@@ -218,6 +219,8 @@ func TestCoreRefuses(t *testing.T) {
 		"no state dir":   {func(string, string) { os.Setenv("STATE_DIRECTORY", "") }, "STATE_DIRECTORY"},
 		"two state dirs": {func(string, string) { os.Setenv("STATE_DIRECTORY", "/a:/b") }, "STATE_DIRECTORY"},
 		"relative creds": {func(string, string) { os.Setenv("CREDENTIALS_DIRECTORY", "creds") }, "CREDENTIALS_DIRECTORY"},
+		"no boot ID":     {func(string, string) { os.Unsetenv("ANARCHY_BOOT_ID") }, "ANARCHY_BOOT_ID=%b"},
+		"bad boot ID":    {func(string, string) { os.Setenv("ANARCHY_BOOT_ID", "01234567-89ab-cdef-0123-456789abcdef") }, "boot ID: want 32"},
 		"broken config":  {func(etc, _ string) { os.WriteFile(filepath.Join(etc, "anarchy.toml"), []byte("x = 1\n"), 0o600) }, "main config"},
 		"no source_url":  {func(etc, _ string) { edit(t, filepath.Join(etc, "anarchy.toml"), "source_url = ", "# source_url = ") }, "source_url"},
 		"no sync key":    {func(_, creds string) { os.Remove(filepath.Join(creds, "sync.key")) }, "sync.key is missing"},

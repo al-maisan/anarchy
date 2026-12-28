@@ -33,6 +33,7 @@ want() { # want <file> <name> <value>
 }
 want systemd/anarchy-core.service TimeoutStartSec 70
 want systemd/anarchy-core.service TimeoutStopSec 5
+want systemd/anarchy-core.service Environment ANARCHY_BOOT_ID=%b
 shared=systemd/anarchy-core.service.d/shared.conf
 want $shared RestrictAddressFamilies "AF_INET AF_INET6"
 want $shared ExecStartPre +/usr/local/lib/anarchy/anarchy-check-rules

@@ -135,7 +135,7 @@ func TestObjectRefusals(t *testing.T) {
 	if hits != 0 {
 		t.Fatalf("%d refused requests reached the server", hits)
 	}
-	if _, err := c.Get(ctx, "a/bookings", "x.ics"); err == nil || err.Error() != "caldav: answer too large" {
+	if _, err := c.Get(ctx, "a/bookings", "x.ics"); !errors.Is(err, ErrData) || !strings.HasSuffix(err.Error(), "caldav: answer too large") {
 		t.Errorf("large answer: %v", err)
 	}
 }

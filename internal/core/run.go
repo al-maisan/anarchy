@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -20,15 +21,21 @@ const (
 	pullRetry  = 5 * time.Second  // one more try after a failed pull, within the pull phase
 )
 
+// ErrTurnDeadline is the cause of a turn's context that its own deadline
+// (TurnLimit) ended; the end of the turns phase or a stop has another.
+var ErrTurnDeadline = errors.New("turn deadline")
+
 // Phases are the four parts of a run, plugged in by the caller. Turn is
-// called once per tenant (in Order) with its waiting entries; it does
-// calendar work and state changes only, never mail. Push runs after all
+// called once per tenant (in Order) that Due accepts (nil: every one),
+// with its waiting entries; it does calendar work and state changes only,
+// never mail. Push runs after all
 // turns, so the api knows new request IDs before any mail with a link goes
 // out (design 3.13); Send runs last.
 type Phases struct {
 	Intake *Intake
 	Source Source
 	Order  func() []string // tenants in this run's (rotating) order
+	Due    func(tenant string, entries []Pending) bool
 	Turn   func(ctx context.Context, tenant string, entries []Pending) error
 	Push   func(ctx context.Context) error
 	Send   func(ctx context.Context) error
@@ -75,27 +82,40 @@ func Run(ctx context.Context, start time.Time, p Phases) Report {
 	cancel()
 	r.Pull, r.PullErr = st, err
 
-	// 2. Tenant turns until second 30, each at most TurnLimit.
+	// 2. Tenant turns until second 30, each at most TurnLimit, each under
+	// the marker of a killed run.
 	r.PhasesOrder = append(r.PhasesOrder, "turns")
 	waiting, unreadable, err := p.Intake.Waiting()
 	r.Unreadable = unreadable
 	if err != nil {
 		r.TurnErrs++
 	}
+	m := NewMarker(ctx, p.Intake.stateDir, TurnLimit)
 	tctx, cancel := until(TurnsUntil)
 	for _, t := range p.Order() {
 		if tctx.Err() != nil {
 			break // the rest waits for the next run
 		}
-		one, c := context.WithTimeout(tctx, TurnLimit)
+		if p.Due != nil && !p.Due(t, waiting[t]) {
+			continue
+		}
+		r.Turns++
+		if err := m.Begin(t); err != nil {
+			r.TurnErrs++ // without its marker a hang would not be caught: no turn
+			continue
+		}
+		one, c := context.WithTimeoutCause(tctx, TurnLimit, ErrTurnDeadline)
 		err := safeTurn(one, p.Turn, t, waiting[t])
 		c()
-		r.Turns++
 		if err != nil {
+			r.TurnErrs++
+		}
+		if err := m.End(); err != nil {
 			r.TurnErrs++
 		}
 	}
 	cancel()
+	m.Stop()
 
 	// 3. Push until second 45; Push stops at its first failed call.
 	r.PhasesOrder = append(r.PhasesOrder, "push")
@@ -121,6 +141,60 @@ func Run(ctx context.Context, start time.Time, p Phases) Report {
 	cancel()
 	return r
 }
+
+// Marker keeps the "working on" marker of design 3.16: written before a
+// tenant's turn or its share of the send phase, removed at its end; on a
+// stop signal (ctx done) it is removed at once when no work runs or the
+// work is younger than its limit. So only a run stopped while a tenant's
+// work was past its limit (the time limit, a crash, the OOM killer) leaves
+// it.
+type Marker struct {
+	dir   string
+	limit time.Duration // the turn deadline
+	mu    sync.Mutex
+	since time.Time // start of the running turn; zero when none
+	done  chan struct{}
+}
+
+// NewMarker watches ctx for a stop; limit is the work's own limit. Call
+// Stop when the phase ends.
+func NewMarker(ctx context.Context, dir string, limit time.Duration) *Marker {
+	m := &Marker{dir: dir, limit: limit, done: make(chan struct{})}
+	go func() {
+		select {
+		case <-ctx.Done():
+			m.mu.Lock()
+			if m.since.IsZero() || time.Since(m.since) < m.limit {
+				_ = removeMarker(m.dir) // best effort: a marker left holds the tenant for at most an hour
+			}
+			m.mu.Unlock()
+		case <-m.done:
+		}
+	}()
+	return m
+}
+
+// Begin writes the marker before a tenant's work.
+func (m *Marker) Begin(tenant string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := writeMarker(m.dir, tenant); err != nil {
+		return err
+	}
+	m.since = time.Now()
+	return nil
+}
+
+// End removes it after the work.
+func (m *Marker) End() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.since = time.Time{}
+	return removeMarker(m.dir)
+}
+
+// Stop ends the watch.
+func (m *Marker) Stop() { close(m.done) }
 
 // safeTurn runs one turn and turns a panic into an error, so one tenant's
 // broken data cannot stop the others (design 3.16).

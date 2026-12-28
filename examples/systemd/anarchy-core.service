@@ -16,6 +16,9 @@ ExecStart=/usr/local/bin/anarchy core
 # Any hang becomes a failure (design 3.12): stop at 70 s, kill 5 s later.
 TimeoutStartSec=70
 TimeoutStopSec=5
+# The boot ID for the holds of killed runs (design 3.16): the sandbox
+# hides /proc/sys, so systemd passes it; core refuses to run without it.
+Environment=ANARCHY_BOOT_ID=%b
 
 # User, credentials, sandbox, limits and the rules check are in
 # anarchy-core.service.d/shared.conf, the same file as the CLI's drop-in
