@@ -372,6 +372,9 @@ func TestLinkRates(t *testing.T) {
 	e.push(nil, time.Minute)
 	other := e.solve(anna, "book") // refused by the proof on a link route
 	for route, n := range map[string]int{"confirm": 10, "cancel": 5, "reschedule": 5, "nomail": 5} {
+		e.api.mu.Lock()
+		e.api.rate[anna] = nil // easy challenges only: 30 in a minute would make them hard (slow on a busy runner)
+		e.api.mu.Unlock()
 		body := func(altcha string) []byte {
 			m := map[string]string{"token": token(t), "altcha": altcha}
 			switch route {
