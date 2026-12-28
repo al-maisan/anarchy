@@ -111,7 +111,7 @@ done
 echo "radicale-test: Radicale $got on 127.0.0.1:$port"
 
 ANARCHY_RADICALE_URL="http://127.0.0.1:$port" ANARCHY_RADICALE_PASSWORD="$pw" ANARCHY_RADICALE_USERS="$users" \
-	go test -race -count=1 -v -run '^TestRadicale' ./internal/caldav/ ./internal/booking/ ./internal/provision/ ./cmd/anarchy/
+	ANARCHY_RADICALE_STORAGE="$tmp/collections" go test -race -count=1 -v -run '^TestRadicale' ./internal/caldav/ ./internal/booking/ ./internal/provision/ ./cmd/anarchy/
 if [ "${CLI_SANDBOX:-0}" = 1 ]; then
 	sudo chown root:root /etc/radicale
 	ANARCHY_RADICALE_URL="http://127.0.0.1:$port" ANARCHY_RADICALE_PASSWORD="$pw" ANARCHY_RADICALE_USERS="$users" scripts/cli-sandbox-test.sh

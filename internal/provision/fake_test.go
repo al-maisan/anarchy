@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -40,7 +41,11 @@ type fakeRadicale struct {
 	rights func(user, coll string) (string, bool)
 	// fail answers a request with this status when it returns one.
 	fail func(method, path, user string) int
-	srv  *httptest.Server
+	// listFail is the status of every depth-1 PROPFIND (a listing), when set.
+	listFail int
+	// listDelay delays every listing.
+	listDelay time.Duration
+	srv       *httptest.Server
 }
 
 func newFake(t *testing.T, users string) *fakeRadicale {
@@ -146,6 +151,18 @@ func (f *fakeRadicale) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case !read:
 			w.WriteHeader(http.StatusForbidden)
+		case read && f.listFail != 0 && r.Header.Get("Depth") == "1":
+			w.WriteHeader(f.listFail)
+		case f.colls[coll] && r.Header.Get("Depth") == "1": // a listing: the collection and its items
+			time.Sleep(f.listDelay)
+			w.WriteHeader(http.StatusMultiStatus)
+			fmt.Fprintf(w, `<?xml version="1.0"?><multistatus xmlns="DAV:"><response><href>/%s/</href></response>`, coll)
+			for p := range f.items {
+				if strings.HasPrefix(p, coll+"/") {
+					fmt.Fprintf(w, `<response><href>/%s</href></response>`, p)
+				}
+			}
+			fmt.Fprint(w, `</multistatus>`)
 		case f.colls[coll]:
 			w.WriteHeader(http.StatusMultiStatus)
 		default:

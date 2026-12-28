@@ -17,26 +17,34 @@ import (
 // dot. dir adds the trailing slash of a collection. It returns the status,
 // the ETag (empty when the server sent none or an odd one) and the body.
 func (c *Client) Request(ctx context.Context, method string, segs []string, dir bool, body string, hdr map[string]string) (int, string, string, error) {
+	if len(body) > maxObject {
+		return 0, "", "", errors.New("caldav: body too large")
+	}
+	target, err := c.segURL(segs, dir)
+	if err != nil {
+		return 0, "", "", err
+	}
+	return c.do(ctx, method, target, body, hdr)
+}
+
+// segURL is the URL of a path made of checked, escaped segments.
+func (c *Client) segURL(segs []string, dir bool) (string, error) {
 	if len(segs) == 0 || len(segs) > 4 {
-		return 0, "", "", errors.New("caldav: bad path")
+		return "", errors.New("caldav: bad path")
 	}
 	path := strings.TrimSuffix(c.base.Path, "/")
 	for _, s := range segs {
 		if !safeSegment(s) {
-			return 0, "", "", errors.New("caldav: bad path")
+			return "", errors.New("caldav: bad path")
 		}
 		path += "/" + url.PathEscape(s)
 	}
 	if dir {
 		path += "/"
 	}
-	if len(body) > maxObject {
-		return 0, "", "", errors.New("caldav: body too large")
-	}
 	u := *c.base
 	u.Path, u.RawPath = "", "" // RawPath carries the escaped form
-	target := u.String() + path
-	return c.do(ctx, method, target, body, hdr)
+	return u.String() + path, nil
 }
 
 func safeSegment(s string) bool {

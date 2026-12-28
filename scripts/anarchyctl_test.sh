@@ -57,6 +57,9 @@ refused 2 "unknown subcommand" 0 pause
 refused 2 "unknown subcommand" 0 status
 refused 2 "unknown subcommand" 0 nomails
 refused 2 "unknown subcommand" 0 "nomail --remove -"
+refused 2 "unknown subcommand" 0 warms
+refused 2 "unknown subcommand" 0 "warm --tenant x"
+refused 2 "run as root" 1000 warm
 refused 2 "run as root" 1000 nomail --remove -
 refused 2 "run as root" 1000 cancel --request x
 refused 2 "run as root" 1000 tenant pause x
@@ -105,7 +108,7 @@ if [ "$code" != 0 ] || [ "$(cat "$log")" != "$want" ] || [ -e x ] || [ -e "$tmp/
 fi
 
 # The other allowed subcommands reach the unit the same way.
-for sub in resume migrate cancel tenant nomail; do
+for sub in resume migrate cancel tenant nomail warm; do
 	: >"$log"
 	code=0
 	PATH="$tmp/bin:$PATH" STUB_UID=0 STUB_LOG=$log "$ctl" "$sub" --x || code=$?
@@ -124,6 +127,14 @@ ReadWritePaths=/var/lib/anarchy-migrate
 --" ] && echo y || true)
 	else
 		ok=$([ "$rw" = 0 ] && echo y || true)
+	fi
+	# Only warm gets the longer limit.
+	max=30min
+	[ "$sub" != warm ] || max=3h
+	if [ "$(grep -c '^RuntimeMaxSec=' "$log")" != 1 ] || ! grep -qx "RuntimeMaxSec=$max" "$log"; then
+		echo "anarchyctl_test: FAIL $sub: limit, want $max:" >&2
+		cat "$log" >&2
+		fails=$((fails + 1))
 	fi
 	if [ "$ok" != y ]; then
 		echo "anarchyctl_test: FAIL $sub: write paths:" >&2

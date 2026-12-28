@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -22,7 +23,14 @@ func checkEnv(t *testing.T, f *probetest.Fake) (etc, state string) {
 	t.Helper()
 	etc, _, state = coreEnv(t)
 	f.Coll = "/anna-k7q2x9/bookings/"
-	s := httptest.NewServer(f)
+	serveRadicale(t, etc, f)
+	return etc, state
+}
+
+// serveRadicale points the test config's Radicale at h.
+func serveRadicale(t *testing.T, etc string, h http.Handler) {
+	t.Helper()
+	s := httptest.NewServer(h)
 	t.Cleanup(s.Close)
 	p := filepath.Join(etc, "anarchy.toml")
 	b, err := os.ReadFile(p)
@@ -36,7 +44,6 @@ func checkEnv(t *testing.T, f *probetest.Fake) (etc, state string) {
 	if err := os.WriteFile(p, []byte(m), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return etc, state
 }
 
 func TestCheck(t *testing.T) {

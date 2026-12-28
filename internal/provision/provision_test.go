@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/al-maisan/anarchy/internal/caldav"
 	"github.com/al-maisan/anarchy/internal/config"
 	"github.com/al-maisan/anarchy/internal/core"
 	"github.com/al-maisan/anarchy/internal/slots"
@@ -623,5 +625,45 @@ func TestLoadUsersLimits(t *testing.T) {
 	}
 	if _, err := loadUsers(dir); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Errorf("directory: %v", err)
+	}
+}
+
+// tenant add --existing-user warms the busy calendar and the bookings as
+// the service user and prints the busy calendar's size, naming one above
+// the guideline. A failed warm read does not fail the add; it says to run
+// warm. A managed account (empty calendar) gets no warm.
+func TestAddExistingUserWarm(t *testing.T) {
+	e, out, f := testEnvF(t)
+	for i := range caldav.SizeGuideline + 1 {
+		f.items[fmt.Sprintf("operator_1/calendar/e%d.ics", i)] = `"x"`
+	}
+	must(t, e.Add("op", "operator_1", ""))
+	o := out.String()
+	if !strings.Contains(o, fmt.Sprintf("  busy calendar size: %d items\n", caldav.SizeGuideline+1)) || !strings.Contains(o, "above the guideline of 2000 items") {
+		t.Errorf("output:\n%s", o)
+	}
+	e2, out2, f2 := testEnvF(t)
+	f2.listFail = http.StatusInternalServerError
+	must(t, e2.Add("op", "operator_1", ""))
+	if g := loadList(t, e2).Entry("op-bcd234"); g == nil || g.Status != config.StatusActive {
+		t.Fatalf("a failed warm failed the add: %+v", g)
+	}
+	if o := out2.String(); !strings.Contains(o, "calendars not warmed (caldav: PROPFIND status 500): run anarchyctl warm --tenant op-bcd234") || strings.Contains(o, "busy calendar size") {
+		t.Errorf("output:\n%s", o)
+	}
+	// Both reads share one budget: each fits it, the two do not.
+	old := warmLimit
+	t.Cleanup(func() { warmLimit = old })
+	warmLimit = 400 * time.Millisecond
+	e4, out4, f4 := testEnvF(t)
+	f4.listDelay = 250 * time.Millisecond
+	must(t, e4.Add("op", "operator_1", ""))
+	if o := out4.String(); !strings.Contains(o, "calendars not warmed") || strings.Contains(o, "busy calendar size") {
+		t.Errorf("one budget:\n%s", o)
+	}
+	e3, out3 := testEnv(t)
+	must(t, e3.Add("ben", "", ""))
+	if strings.Contains(out3.String(), "items") || strings.Contains(out3.String(), "warmed") {
+		t.Errorf("managed account warmed:\n%s", out3.String())
 	}
 }

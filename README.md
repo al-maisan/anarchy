@@ -84,11 +84,14 @@ them:
 - The firewall watchdog ([#37]) and the "core stalled" check ([#33]):
   nothing reloads missing firewall rules or tells you that core stopped
   running.
-- The commands `status`, `summary`, `warm`, `rebuild`, `restore-events`,
+- The commands `status`, `summary`, `rebuild`, `restore-events`,
   `gone --apply`, `keys add` / `retire` / `replace-all` (no key rotation),
-  `cancel --tenant`, `cancel --address` ([#28], [#30], [#32],
+  `cancel --tenant`, `cancel --address` ([#30], [#32],
   [#34], [#35]). A page paused with `gone_mass` is cleared by hand
   ([`examples/README.md`](examples/README.md#clearing-gone_mass)).
+- The weekly `warm` timer, the alert "calendar too large", the
+  package hook that runs `warm` after a Radicale upgrade and the
+  version notice in `check` ([#168]).
 - Isolation levels 2 to 4 ([#36], [#41] to [#43]).
 - The setup script, the install guide, the incident runbook and the
   acceptance script ([#36], [#38], [#40]); signed releases
@@ -265,7 +268,6 @@ Contributions: see [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 Copyright (C) 2026 Muharem Hrnjadovic
 
-[#28]: https://github.com/al-maisan/anarchy/issues/28
 [#30]: https://github.com/al-maisan/anarchy/issues/30
 [#32]: https://github.com/al-maisan/anarchy/issues/32
 [#33]: https://github.com/al-maisan/anarchy/issues/33
@@ -280,3 +282,4 @@ Copyright (C) 2026 Muharem Hrnjadovic
 [#43]: https://github.com/al-maisan/anarchy/issues/43
 [#120]: https://github.com/al-maisan/anarchy/issues/120
 [#129]: https://github.com/al-maisan/anarchy/issues/129
+[#168]: https://github.com/al-maisan/anarchy/issues/168

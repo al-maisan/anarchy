@@ -8,7 +8,9 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -295,5 +297,57 @@ func TestRadicaleRights(t *testing.T) {
 	// A wrong password is refused (so the 403s above are not a login fault).
 	if code, _, _ := raw(base, svcAnna, pw+"x", "PROPFIND", "/"+anna+"/calendar/", "", depth0...); code != 401 {
 		t.Errorf("wrong password: %d, want 401", code)
+	}
+}
+
+// Count lists a collection's items, and in doing so Radicale reads each
+// one and fills its item cache (design 3.17: warm). The cache is checked
+// on disk: removed, then made again by Count alone.
+func TestRadicaleCountWarms(t *testing.T) {
+	base, pw := radicale(t)
+	const n = 20
+	for i := range n {
+		uid := "warm-" + strconv.Itoa(i)
+		if code, body, err := raw(base, operator, pw, "PUT", "/"+operator+"/other/"+uid+".ics", vevent(uid, "20300107T090000Z", "20300107T100000Z", ""),
+			"Content-Type", "text/calendar; charset=utf-8"); err != nil || (code != http.StatusCreated && code != http.StatusNoContent) {
+			t.Fatalf("PUT %d: %d %s %v", i, code, body, err)
+		}
+	}
+	cache := ""
+	if dir := os.Getenv("ANARCHY_RADICALE_STORAGE"); dir != "" {
+		cache = filepath.Join(dir, "collection-root", operator, "other", ".Radicale.cache", "item")
+		if err := os.RemoveAll(cache); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := NewClient(base, operator, pw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.WithLimit(time.Minute).Count(context.Background(), []string{operator, "other"}); err != nil || got != n {
+		t.Fatalf("Count: %d %v, want %d", got, err, n)
+	}
+	if got, err := c.Count(context.Background(), []string{operator, "calendar"}); err != nil || got != 2 {
+		t.Errorf("Count calendar: %d %v, want 2", got, err)
+	}
+	if cache == "" {
+		t.Log("no ANARCHY_RADICALE_STORAGE: cache not checked")
+		return
+	}
+	es, err := os.ReadDir(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, e := range es {
+		names[e.Name()] = true
+	}
+	for i := range n {
+		if !names["warm-"+strconv.Itoa(i)+".ics"] {
+			t.Errorf("no cache entry for item %d after Count (entries: %v)", i, names)
+		}
+	}
+	if _, err := c.Count(context.Background(), []string{ben, "calendar"}); err == nil {
+		t.Error("Count of another user's calendar")
 	}
 }

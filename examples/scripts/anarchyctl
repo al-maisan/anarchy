@@ -28,9 +28,9 @@ if [ "$#" -lt 1 ]; then
 fi
 # Only the CLI subcommands; the services run from their own units.
 case "$1" in
-check | resume | migrate | cancel | tenant | nomail) ;;
+check | resume | migrate | cancel | tenant | nomail | warm) ;;
 *)
-	echo "anarchyctl: unknown subcommand (known: check, resume, migrate, cancel, tenant, nomail)" >&2
+	echo "anarchyctl: unknown subcommand (known: check, resume, migrate, cancel, tenant, nomail, warm)" >&2
 	exit 2
 	;;
 esac
@@ -54,6 +54,12 @@ fi
 if [ "$1" = check ]; then
 	provision probe || exit
 fi
+# warm reads every cold collection for up to 15 minutes each (design
+# 3.17): all 100 tenants cold took 27 minutes on the measured host.
+max=30min
+if [ "$1" = warm ]; then
+	max=3h
+fi
 # migrate alone may write its copies (guest data) to the copy place
 # (design 3.5); every other subcommand gets the shared sandbox as it is.
 case "$1" in
@@ -61,4 +67,4 @@ migrate) set -- -p ReadWritePaths=/var/lib/anarchy-migrate -- /usr/local/bin/ana
 *) set -- -- /usr/local/bin/anarchy "$@" ;;
 esac
 exec systemd-run --unit=anarchy-cli --service-type=exec --quiet --wait --pipe --collect \
-	--description="anarchy CLI" -p RuntimeMaxSec=30min "$@"
+	--description="anarchy CLI" -p RuntimeMaxSec="$max" "$@"

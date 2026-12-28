@@ -31,6 +31,7 @@ var commands = map[string]command{
 	"nomail":  runNoMail,
 	"tenant":  runTenant,
 	"core":    runCore,
+	"warm":    runWarm,
 }
 
 const (

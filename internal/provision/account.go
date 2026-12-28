@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
@@ -226,7 +227,36 @@ func (e *Env) complete(ctx context.Context, m *config.Main, l *config.TenantList
 		return fmt.Errorf("tenant %s: %w", name, err)
 	}
 	e.printAdded(t, tenantPass)
+	if !t.AccountManaged {
+		e.warm(ctx, t, svc)
+	}
 	return nil
+}
+
+// warmLimit bounds both reads of the warm inside tenant add
+// --existing-user: the helper's unit stops after 10 minutes.
+var warmLimit = 4 * time.Minute // a var for tests
+
+// warm reads an existing user's busy calendar and bookings as the service
+// user, so that core's first reads find Radicale's cache warm, and prints
+// the busy calendar's size against the guideline (design 3.17). It never
+// fails the add: a cut read only says to run warm.
+func (e *Env) warm(ctx context.Context, t config.ListEntry, svc *dav) {
+	ctx, cancel := context.WithTimeout(ctx, warmLimit) // both reads
+	defer cancel()
+	c := svc.c.WithLimit(warmLimit)
+	n, err := c.Count(ctx, splitBusy(t))
+	if err == nil {
+		_, err = c.Count(ctx, []string{t.RadicaleUser, "bookings"})
+	}
+	if err != nil {
+		fmt.Fprintf(e.Out, "  calendars not warmed (%v): run anarchyctl warm --tenant %s\n", err, t.Name)
+		return
+	}
+	fmt.Fprintf(e.Out, "  busy calendar size: %d items\n", n)
+	if n > caldav.SizeGuideline {
+		fmt.Fprintf(e.Out, "  the busy calendar is above the guideline of %d items: a read can pass its cap while a phone syncs; use a smaller calendar as busy calendar or delete old events (design 3.17)\n", caldav.SizeGuideline)
+	}
 }
 
 // firstLogin: for a new account the tenant logs in (Radicale makes its
