@@ -115,14 +115,26 @@ type relay struct {
 	mails   []string
 	to      []string
 	check   func()
+	ctxs    []context.Context
 	unknown int // the first sends get an unknown outcome
+	outs    []mail.Outcome
+	errs    []error // with outs
 }
 
-func (r *relay) Send(_ context.Context, _, to string, msg []byte) (mail.Outcome, error) {
+func (r *relay) Send(ctx context.Context, _, to string, msg []byte) (mail.Outcome, error) {
 	if r.check != nil {
 		r.check()
 	}
-	r.mails, r.to = append(r.mails, decoded(string(msg))), append(r.to, to)
+	r.mails, r.to, r.ctxs = append(r.mails, decoded(string(msg))), append(r.to, to), append(r.ctxs, ctx)
+	if len(r.outs) > 0 {
+		out := r.outs[0]
+		r.outs = r.outs[1:]
+		var err error
+		if len(r.errs) > 0 {
+			err, r.errs = r.errs[0], r.errs[1:]
+		}
+		return out, err
+	}
 	if r.unknown > 0 {
 		r.unknown--
 		return mail.Unknown, nil
@@ -201,7 +213,7 @@ func newRig(t *testing.T) *rig {
 		Caps: booking.Caps{ConfirmsPerAddressDay: 3, FutureBookingsPerAddress: 2, SharePercent: 50, PerDay: 10, PerWeek: 30}}}
 	broken := &Tenant{Name: "bob-a1b2c3", Err: errors.New("bad file")}
 	g.app = &App{StateDir: dir, BaseURL: "https://book.example.org", Host: "book.example.org", IDDomain: "mail.example.org", Refresh: 5 * time.Minute,
-		Quota: 150, Retain: booking.Retention{Requests: 30 * 24 * time.Hour, Unconfirmed: 2 * 24 * time.Hour},
+		Quota: 150, SMTPDownAfter: 3, Retain: booking.Retention{Requests: 30 * 24 * time.Hour, Unconfirmed: 2 * 24 * time.Hour},
 		Tenants: []*Tenant{ten, broken}, Sync: sc, Relay: g.relay, DNS: dns{}, NoMail: nm,
 		Now: func() time.Time { return g.now }, NewID: keys.NewRequestID, Log: io.Discard,
 		Boot:   core.Boot{ID: bootA, Up: time.Hour},

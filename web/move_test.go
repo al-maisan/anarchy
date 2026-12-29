@@ -174,7 +174,7 @@ func browserMove(t *testing.T, b *tab) {
 	out := &relay{}
 	var coreLog bytes.Buffer
 	app := &coreapp.App{StateDir: dir, BaseURL: "https://book.example.org", Host: "book.example.org", IDDomain: "mail.example.org",
-		Refresh: 5 * time.Minute, Quota: 150, Retain: booking.Retention{Requests: 30 * 24 * time.Hour, Unconfirmed: 2 * 24 * time.Hour},
+		Refresh: 5 * time.Minute, Quota: 150, SMTPDownAfter: 3, Retain: booking.Retention{Requests: 30 * 24 * time.Hour, Unconfirmed: 2 * 24 * time.Hour},
 		Tenants: []*coreapp.Tenant{ten}, Sync: sc, Relay: out, DNS: resolver{}, NoMail: nm,
 		Now: time.Now, NewID: keys.NewRequestID, Log: &coreLog, Limits: coreapp.Limits{ConfirmDay: 100, TotalDay: 280, AddressDay: 6}}
 	// run runs core once and returns the entries it pulled and the mails

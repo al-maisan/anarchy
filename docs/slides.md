@@ -605,7 +605,7 @@ Design [3.13](design.md#313-operations-and-fault-handling) and [3.14](design.md#
 | core stalled | No successful core run for 10 min | A successful run |
 | anarchy-api unreachable | 5 pulls in a row fail | A pull succeeds |
 | CalDAV down | 3 runs in a row with a CalDAV error | A clean CalDAV read |
-| SMTP down | 3 mails in a row fail (timeout or 4xx), or any 5xx | A mail is accepted |
+| SMTP down | 3 sends in a row fail (no answer, or the session refused: no connection, TLS, 4xx before `RCPT TO`), or a 5xx to the session itself (not to `MAIL FROM`); a refusal of one mail changes nothing | A mail is accepted |
 | mail budget | Confirm or total budget at 80 %, again at 100 % | The next day |
 | stuck request | In `confirmed`, `booking`, `cancelling` or `rescheduling` over 30 min | It leaves that state |
 | tenant failing | Turns fail with a parse error, a cap or a panic, or slots stay unrefreshed for 6 h | Its slots were refreshed |

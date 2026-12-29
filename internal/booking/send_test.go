@@ -533,3 +533,95 @@ func TestSendDomainShare(t *testing.T) {
 		t.Errorf("after cut checks: %d tries, %s, %d mails", r.d.DNSTries, r.State, len(relay.mails))
 	}
 }
+
+// A panic while one mail is built ends that mail only and is counted
+// (design 3.16: it counts against the tenant); a mail that cannot be built
+// for another reason is no panic.
+func TestSendBuildPanic(t *testing.T) {
+	g := newRig(t)
+	r := g.newReq(t, "a@example.net")
+	r.State, r.d.Mails = Expired, map[string]string{MailTaken: "due"}
+	if err := g.m.save(r); err != nil {
+		t.Fatal(err)
+	}
+	relay := &fakeRelay{}
+	o := g.outbox(t, relay, fakeDNS{})
+	o.T.Params.Loc = nil // the slot's time cannot be written: a panic
+	rep := g.send(t, o)
+	if len(relay.mails) != 0 || rep.Ended != 1 || rep.Panics != 1 || len(rep.Alerts) != 1 || rep.Alerts[0] != "mail_build" {
+		t.Fatalf("%d mails, %+v", len(relay.mails), rep)
+	}
+	bad := g.newReq(t, "bad@example.net")
+	bad.Epoch, bad.State, bad.d.Mails = 9, Expired, map[string]string{MailTaken: "due"} // a retired epoch: no key
+	if err := g.m.save(bad); err != nil {
+		t.Fatal(err)
+	}
+	if rep := g.send(t, g.outbox(t, relay, fakeDNS{})); rep.Ended != 1 || rep.Panics != 0 {
+		t.Errorf("not a panic: %+v", rep)
+	}
+}
+
+// stubWatch is a booking.Watch that blocks after n sends.
+type stubWatch struct {
+	n    int
+	outs []mail.Outcome
+}
+
+func (w *stubWatch) Blocked(time.Time) bool { return len(w.outs) >= w.n }
+func (w *stubWatch) Record(out mail.Outcome, _ error, _ time.Time) {
+	w.outs = append(w.outs, out)
+}
+
+// Every send goes to the watch, and no mail starts once it blocks: the
+// rest waits in its state.
+func TestSendWatch(t *testing.T) {
+	g := newRig(t)
+	for _, e := range []string{"a@example.net", "b@example.net", "c@example.net"} {
+		r := g.newReq(t, e)
+		r.State, r.d.Mails = Expired, map[string]string{MailTaken: "due"}
+		if err := g.m.save(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	relay := &fakeRelay{outs: []mail.Outcome{mail.Deferred}}
+	o := g.outbox(t, relay, fakeDNS{})
+	w := &stubWatch{n: 2}
+	o.Watch = w
+	g.send(t, o)
+	if len(relay.mails) != 2 || len(w.outs) != 2 || w.outs[0] != mail.Deferred || w.outs[1] != mail.Accepted {
+		t.Errorf("%d mails, watch saw %v", len(relay.mails), w.outs)
+	}
+	due := 0
+	for _, e := range []string{"a@example.net", "b@example.net", "c@example.net"} {
+		if g.byEmail(t, e).d.Mails[MailTaken] == "due" {
+			due++
+		}
+	}
+	if due != 2 { // the deferred one and the blocked one
+		t.Errorf("%d mails still due, want 2", due)
+	}
+}
+
+// A mail's back-off that ends more than 30 minutes from now (the clock was
+// set back) ends now; one inside 30 minutes holds.
+func TestSendBackoffClockBack(t *testing.T) {
+	g := newRig(t)
+	r := g.newReq(t, "a@example.net")
+	r.State, r.d.Mails = Expired, map[string]string{MailTaken: "due"}
+	r.d.Attempts = map[string]*Attempt{MailTaken: {Unknown: 6, NextMS: g.now.Add(mail.MaxBackoff).UnixMilli()}}
+	if err := g.m.save(r); err != nil {
+		t.Fatal(err)
+	}
+	relay := &fakeRelay{}
+	if g.send(t, g.outbox(t, relay, fakeDNS{})); len(relay.mails) != 0 {
+		t.Fatal("sent inside its back-off")
+	}
+	r = g.byEmail(t, "a@example.net")
+	r.d.Attempts[MailTaken].NextMS = g.now.Add(72 * time.Hour).UnixMilli()
+	if err := g.m.save(r); err != nil {
+		t.Fatal(err)
+	}
+	if g.send(t, g.outbox(t, relay, fakeDNS{})); len(relay.mails) != 1 {
+		t.Error("held by a back-off 3 days ahead")
+	}
+}

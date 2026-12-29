@@ -435,6 +435,11 @@ func TestSend(t *testing.T) {
 		if (got == Unknown || got == Accepted) != got.Counts() {
 			t.Errorf("%s: Counts() wrong", name)
 		}
+		// Only a 5xx to the session itself is the relay's refusal: not one
+		// to MAIL FROM (a tenant's sender) or about one mail.
+		if want := name == "5xx ehlo" || name == "5xx auth" || name == "5xx data"; RelayRefused(got, err) != want {
+			t.Errorf("%s: RelayRefused %v (%v)", name, !want, err)
+		}
 	}
 	// An untrusted certificate fails before anything is sent.
 	r := newRelay(t)

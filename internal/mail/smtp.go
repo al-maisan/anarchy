@@ -56,6 +56,10 @@ func (o Outcome) String() string {
 	return [...]string{"accepted", "unknown", "retry", "failed", "deferred"}[o]
 }
 
+// MaxBackoff is the longest back-off. A back-off that ends later than
+// this from now (the clock was set back, design 3.13) ends now.
+const MaxBackoff = 30 * time.Minute
+
 // Backoff is the wait before trying a mail again after its n-th unknown
 // outcome (n >= 1): 1, 2, 4 … minutes, at most 30 (design 3.16). The test
 // mail while "SMTP down" is on backs off the same way.
@@ -64,9 +68,16 @@ func Backoff(n int) time.Duration {
 		n = 1
 	}
 	if n > 6 {
-		return 30 * time.Minute
+		return MaxBackoff
 	}
-	return min(time.Duration(1<<(n-1))*time.Minute, 30*time.Minute)
+	return min(time.Duration(1<<(n-1))*time.Minute, MaxBackoff)
+}
+
+// Waiting reports whether a back-off that ends at nextMS still runs at
+// now: never longer than MaxBackoff from now.
+func Waiting(now time.Time, nextMS int64) bool {
+	n := now.UnixMilli()
+	return n < nextMS && nextMS-n <= MaxBackoff.Milliseconds()
 }
 
 // Relay is the configured SMTP relay.
@@ -128,6 +139,20 @@ func classify(err error, stage int) Outcome {
 		return Unknown
 	}
 	return Retry
+}
+
+// errSender marks a refusal of MAIL FROM: one tenant's sender address.
+var errSender = errors.New("sender")
+
+// RelayRefused reports whether a send (its outcome and error) was a 5xx
+// answer of the relay to the session itself (greeting, EHLO, STARTTLS,
+// AUTH, DATA): the relay or the service's config is at fault, and "SMTP
+// down" is on at once (design 3.14). A 5xx to MAIL FROM is about one
+// tenant's sender, and one to RCPT TO or to the end of DATA (Failed) about
+// one mail: neither.
+func RelayRefused(out Outcome, err error) bool {
+	tp, ok := errors.AsType[*textproto.Error](err)
+	return out == Retry && ok && tp.Code >= 500 && !errors.Is(err, errSender)
 }
 
 // Send delivers one message to one recipient. TLS 1.2 or newer with a
@@ -198,7 +223,7 @@ func (r *Relay) Send(ctx context.Context, from, to string, msg []byte) (Outcome,
 		}
 	}
 	if err := c.Mail(from); err != nil {
-		return classify(err, stageSession), fmt.Errorf("smtp: mail from: %w", err)
+		return classify(err, stageSession), fmt.Errorf("smtp: mail from: %w: %w", errSender, err)
 	}
 	if err := c.Rcpt(to); err != nil {
 		return classify(err, stageRcpt), fmt.Errorf("smtp: rcpt to: %w", err)

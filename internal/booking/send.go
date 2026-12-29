@@ -37,6 +37,18 @@ type Mailer interface {
 	Send(ctx context.Context, from, to string, msg []byte) (mail.Outcome, error)
 }
 
+// Watch follows the relay across the send phase (design 3.13, 3.16:
+// "SMTP down"). Blocked: no mail may start now (while "SMTP down" is on,
+// only one test mail per run, after its back-off). Record takes the outcome
+// of every send.
+type Watch interface {
+	Blocked(now time.Time) bool
+	Record(out mail.Outcome, err error, now time.Time)
+}
+
+// errBuildPanic: a mail panicked while it was built.
+var errBuildPanic = errors.New("panic")
+
 // ErrRelay: the relay refused before the body was sent (no connection, a
 // 4xx, …). The send phase stops: the next mails would fail the same way.
 var ErrRelay = errors.New("relay refused the session")
@@ -55,6 +67,7 @@ type Outbox struct {
 	Now      func() time.Time
 	Budget   *Budget // the run's mail budgets; nil sends nothing
 	Guard    Guard
+	Watch    Watch // nil: no watch (tests)
 }
 
 // SendReport counts what a send did, and the alerts (kinds only).
@@ -63,6 +76,7 @@ type SendReport struct {
 	Waiting              int // over a budget: tried again in a later run
 	NoMail, Past, Stale  int // ended: never-mail list; slot passed; the booking no longer stands
 	AddressCap           int // ended: service-wide per-address cap
+	Panics               int // ended: a panic while the mail was built (counts against the tenant)
 	Alerts               []string
 }
 
@@ -105,7 +119,7 @@ func (o *Outbox) Send(ctx context.Context, share time.Time) (SendReport, error) 
 			}
 		}
 		for kind, v := range r.d.Mails {
-			if a := r.d.Attempts[kind]; v != "due" || (a != nil && now.UnixMilli() < a.NextMS) {
+			if a := r.d.Attempts[kind]; v != "due" || (a != nil && mail.Waiting(now, a.NextMS)) {
 				continue
 			}
 			if kind == MailConfirm {
@@ -134,7 +148,7 @@ func (o *Outbox) Send(ctx context.Context, share time.Time) (SendReport, error) 
 		return rep, err
 	}
 	for _, j := range append(follow, confirms...) {
-		if ctx.Err() != nil || !o.Now().Before(share) {
+		if ctx.Err() != nil || !o.Now().Before(share) || (o.Watch != nil && o.Watch.Blocked(o.Now())) {
 			break // the rest goes in the next run
 		}
 		if skip, err := o.gate(j, &rep); err != nil {
@@ -201,6 +215,9 @@ func (o *Outbox) send(ctx context.Context, j job, rep *SendReport) error {
 	if err != nil { // also a panic while it was built: that mail only ends
 		end(j.r, j.kind)
 		rep.Ended++
+		if errors.Is(err, errBuildPanic) {
+			rep.Panics++
+		}
 		rep.Alerts = append(rep.Alerts, "mail_build")
 		return saveReq(o.Store, j.r)
 	}
@@ -216,8 +233,11 @@ func (o *Outbox) send(ctx context.Context, j job, rep *SendReport) error {
 	if err := saveReq(o.Store, j.r); err != nil {
 		return err
 	}
-	out, _ := o.Relay.Send(ctx, o.T.Sender, to, msg) // the error may name the relay, never the mail: not kept
+	out, serr := o.Relay.Send(ctx, o.T.Sender, to, msg) // the error may name the relay, never the mail: not kept
 	a.InFlight = false
+	if o.Watch != nil {
+		o.Watch.Record(out, serr, o.Now())
+	}
 	switch out {
 	case mail.Accepted:
 		markSent(&j.r.State, &j.r.d, j.kind, o.Now())
@@ -246,7 +266,7 @@ func (o *Outbox) send(ctx context.Context, j job, rep *SendReport) error {
 func (o *Outbox) build(j job) (msg []byte, to string, err error) {
 	defer func() {
 		if v := recover(); v != nil {
-			msg, err = nil, fmt.Errorf("mail %s: panic", j.kind)
+			msg, err = nil, fmt.Errorf("mail %s: %w", j.kind, errBuildPanic)
 		}
 	}()
 	r, t := j.r, &o.T

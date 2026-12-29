@@ -90,7 +90,7 @@ func Run(ctx context.Context, start time.Time, p Phases) Report {
 	if err != nil {
 		r.TurnErrs++
 	}
-	m := NewMarker(ctx, p.Intake.stateDir, TurnLimit)
+	m := newMarker(ctx, p.Intake.stateDir, TurnLimit)
 	tctx, cancel := until(TurnsUntil)
 	for _, t := range p.Order() {
 		if tctx.Err() != nil {
@@ -142,13 +142,13 @@ func Run(ctx context.Context, start time.Time, p Phases) Report {
 	return r
 }
 
-// Marker keeps the "working on" marker of design 3.16: written before a
-// tenant's turn or its share of the send phase, removed at its end; on a
-// stop signal (ctx done) it is removed at once when no work runs or the
-// work is younger than its limit. So only a run stopped while a tenant's
-// work was past its limit (the time limit, a crash, the OOM killer) leaves
-// it.
-type Marker struct {
+// marker keeps the "working on" marker of design 3.16: written before a
+// tenant's turn, removed at its end; on a stop signal (ctx done) it is
+// removed at once when no turn runs or the turn is younger than its limit.
+// So only a run stopped while a turn was past its limit (the time limit, a
+// crash, the OOM killer) leaves it. The send phase has none: a kill there
+// holds nobody.
+type marker struct {
 	dir   string
 	limit time.Duration // the turn deadline
 	mu    sync.Mutex
@@ -156,10 +156,10 @@ type Marker struct {
 	done  chan struct{}
 }
 
-// NewMarker watches ctx for a stop; limit is the work's own limit. Call
+// newMarker watches ctx for a stop; limit is the turn's own limit. Call
 // Stop when the phase ends.
-func NewMarker(ctx context.Context, dir string, limit time.Duration) *Marker {
-	m := &Marker{dir: dir, limit: limit, done: make(chan struct{})}
+func newMarker(ctx context.Context, dir string, limit time.Duration) *marker {
+	m := &marker{dir: dir, limit: limit, done: make(chan struct{})}
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -175,7 +175,7 @@ func NewMarker(ctx context.Context, dir string, limit time.Duration) *Marker {
 }
 
 // Begin writes the marker before a tenant's work.
-func (m *Marker) Begin(tenant string) error {
+func (m *marker) Begin(tenant string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := writeMarker(m.dir, tenant); err != nil {
@@ -186,7 +186,7 @@ func (m *Marker) Begin(tenant string) error {
 }
 
 // End removes it after the work.
-func (m *Marker) End() error {
+func (m *marker) End() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.since = time.Time{}
@@ -194,7 +194,7 @@ func (m *Marker) End() error {
 }
 
 // Stop ends the watch.
-func (m *Marker) Stop() { close(m.done) }
+func (m *marker) Stop() { close(m.done) }
 
 // safeTurn runs one turn and turns a panic into an error, so one tenant's
 // broken data cannot stop the others (design 3.16).

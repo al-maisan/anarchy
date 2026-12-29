@@ -62,7 +62,7 @@ func TestTakeMarker(t *testing.T) {
 	if n, err := TakeMarker(dir, hold); n != "" || err != nil || held != nil {
 		t.Fatalf("no marker: %q %v %v", n, err, held)
 	}
-	m := NewMarker(context.Background(), dir, time.Second)
+	m := newMarker(context.Background(), dir, time.Second)
 	if err := m.Begin(anna); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestMarkerStopSignal(t *testing.T) {
 	} {
 		dir := t.TempDir()
 		ctx, cancel := context.WithCancel(context.Background())
-		m := NewMarker(ctx, dir, 100*time.Millisecond)
+		m := newMarker(ctx, dir, 100*time.Millisecond)
 		if err := writeMarker(dir, anna); err != nil { // as a turn that ended without removing it
 			t.Fatal(err)
 		}

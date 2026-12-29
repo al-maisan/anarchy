@@ -459,9 +459,10 @@ func TestStarvedTenantFails(t *testing.T) {
 	}
 }
 
-// Each tenant's share of the send phase runs under the marker with its
-// name; none is left after the run.
-func TestSendMarker(t *testing.T) {
+// A kill during the send phase holds nobody (design 3.16): no marker is
+// written while mails go out, so a killed send leaves none, and the next
+// run holds no tenant.
+func TestSendKillHoldsNobody(t *testing.T) {
 	g, _, _ := turnsRig(t)
 	anna := g.app.Tenants[0]
 	g.run(t)
@@ -474,8 +475,8 @@ func TestSendMarker(t *testing.T) {
 	}
 	marker := filepath.Join(g.app.StateDir, "working")
 	g.relay.check = func() {
-		if b, err := os.ReadFile(marker); err != nil || string(b) != anna.Name {
-			t.Errorf("send without anna's marker: %q %v", b, err)
+		if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("marker while a mail goes out: %v", err)
 		}
 	}
 	g.now = g.now.Add(time.Second)
@@ -483,7 +484,12 @@ func TestSendMarker(t *testing.T) {
 	if len(g.relay.mails) != 1 {
 		t.Fatalf("%d mails", len(g.relay.mails))
 	}
-	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("marker left: %v", err)
+	g.relay.check = nil
+	g.now = g.now.Add(time.Second)
+	g.runOnce(t)
+	for _, tn := range g.app.Tenants {
+		if _, err := os.Stat(filepath.Join(g.app.StateDir, "tenants", tn.Name, "hold.json")); !errors.Is(err, os.ErrNotExist) || g.app.held[tn.Name] {
+			t.Errorf("%s held after the send phase: %v", tn.Name, err)
+		}
 	}
 }

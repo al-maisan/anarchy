@@ -35,11 +35,6 @@ import (
 // mail in flight is not cut by it.
 const sendShare = 5 * time.Second
 
-// sendLimit is the longest a tenant's share may run: its share and one
-// mail in flight. A stop that finds a share older than this leaves its
-// marker (design 3.16).
-const sendLimit = sendShare + mail.SendTimeout
-
 // Pause reasons set here (design 3.18). config: the settings or the
 // service password do not fit, the page is off and its entries wait.
 // clock: core saw a clock step (design 3.13), every page is off until
@@ -112,6 +107,9 @@ type App struct {
 	NewID    func() (string, error)
 	Log      io.Writer // counts and tenant labels only
 	Limits   Limits
+	// SMTPDownAfter is alerts.smtp_down_mails: sends in a row the relay
+	// fails before "SMTP down" goes on (design 3.14).
+	SMTPDownAfter int
 
 	// BadFiles are the tenant files whose name is not a tenant name: no
 	// page, not in the summary (#101). Untrusted file names: Run logs only
@@ -132,12 +130,43 @@ type App struct {
 	states map[string]*tenantState
 	cut    bool            // a calendar read was cut at its cap: no more turns in this run
 	tried  map[string]bool // tenants that got a turn in this run
+	run    runState        // run.json
+}
+
+// runState is run.json: the rotating start and "SMTP down".
+type runState struct {
+	Next int       `json:"next"`
+	SMTP smtpState `json:"smtp"`
+}
+
+// readRun reads run.json; a missing file is the first run. A malformed one
+// stops the run.
+func readRun(dir string) (runState, error) {
+	var st runState
+	switch b, err := core.ReadRunState(dir); {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return st, err
+	default:
+		if json.Unmarshal(b, &st) != nil || st.Next < 0 || !st.SMTP.valid() {
+			return st, errors.New("run.json is malformed")
+		}
+	}
+	return st, nil
+}
+
+func (a *App) writeRun() error {
+	b, err := json.Marshal(a.run)
+	if err != nil {
+		return err
+	}
+	return core.WriteRunState(a.StateDir, b)
 }
 
 // Run does one run (the caller holds core's lock).
 func (a *App) Run(ctx context.Context) (core.Report, error) {
-	if a.Quota < 1 || a.Retain.Requests <= 0 || a.Retain.Unconfirmed <= 0 {
-		return core.Report{}, errors.New("state quota and retention times must be set")
+	if a.Quota < 1 || a.Retain.Requests <= 0 || a.Retain.Unconfirmed <= 0 || a.SMTPDownAfter < 1 {
+		return core.Report{}, errors.New("state quota, retention times and the SMTP down count must be set")
 	}
 	if n := len(a.BadFiles); n > 0 {
 		fmt.Fprintf(a.Log, "anarchy core: tenant files with a bad name: %d, no page (see anarchy check)\n", n)
@@ -261,18 +290,11 @@ func (a *App) rotate() ([]*Tenant, error) {
 			good = append(good, t) // a broken state: its turn reports it
 		}
 	}
-	var st struct {
-		Next int `json:"next"`
-	}
-	switch b, err := core.ReadRunState(a.StateDir); {
-	case errors.Is(err, os.ErrNotExist):
-	case err != nil:
+	st, err := readRun(a.StateDir)
+	if err != nil {
 		return nil, err
-	default:
-		if json.Unmarshal(b, &st) != nil || st.Next < 0 {
-			return nil, errors.New("run.json is malformed")
-		}
 	}
+	a.run = st
 	if len(good)+len(last) == 0 {
 		return nil, nil
 	}
@@ -284,12 +306,8 @@ func (a *App) rotate() ([]*Tenant, error) {
 		return append(append([]*Tenant{}, ts[k:]...), ts[:k]...)
 	}
 	out := append(turn(good), turn(last)...)
-	st.Next = (st.Next + 1) % (len(good) + len(last))
-	b, err := json.Marshal(st)
-	if err != nil {
-		return nil, err
-	}
-	return out, core.WriteRunState(a.StateDir, b)
+	a.run.Next = (st.Next + 1) % (len(good) + len(last))
+	return out, a.writeRun()
 }
 
 // tenantState is core's own small state of a tenant (design 3.16: what
@@ -344,6 +362,21 @@ func (a *App) loadState(t *Tenant) (*tenantState, error) {
 	}
 	if _, err := st.Slots.Expand(); err != nil {
 		return nil, fmt.Errorf("%s: core.json holds bad slots", a.label(t))
+	}
+	// A mark later than now (the clock was set back and the step accepted,
+	// design 3.13) must not stop work or alerts until the clock catches
+	// up: the refresh is due, a wait ends, an alert may come again; the
+	// failure marks start now.
+	now := a.Now().UnixMilli()
+	for _, ms := range []*int64{&st.RefreshedMS, &st.WaitMS, &st.FailingMS} {
+		if *ms > now {
+			*ms = 0
+		}
+	}
+	for _, ms := range []*int64{&st.FailedMS, &st.ClockMS} {
+		if *ms > now {
+			*ms = now
+		}
 	}
 	return st, nil
 }
@@ -554,10 +587,21 @@ func (a *App) failed(t *Tenant, st *tenantState, data bool) {
 	case st.ClockMS != 0 && now-st.ClockMS >= failingAfter.Milliseconds():
 		why = "slots unrefreshed for 6 hours"
 	}
-	if why != "" && now-st.FailingMS >= failingEvery.Milliseconds() {
-		st.FailingMS = now
-		fmt.Fprintf(a.Log, "anarchy core: %s: alert tenant_failing: %s\n", a.label(t), why)
+	if why != "" {
+		a.failing(t, st, why)
 	}
+}
+
+// failing raises "tenant failing" for why, at most once in 24 hours; it
+// reports whether it did (st changed).
+func (a *App) failing(t *Tenant, st *tenantState, why string) bool {
+	now := a.Now().UnixMilli()
+	if now-st.FailingMS < failingEvery.Milliseconds() {
+		return false
+	}
+	st.FailingMS = now
+	fmt.Fprintf(a.Log, "anarchy core: %s: alert tenant_failing: %s\n", a.label(t), why)
+	return true
 }
 
 // missed runs the clock for the tenants whose slot refresh was due but
@@ -922,20 +966,26 @@ func (a *App) keepDays(t *Tenant) int {
 }
 
 // send is the send phase: the tenants in this run's order (none on hold),
-// each up to its
-// share. A relay that refuses the session ends the phase. The day's
-// service-wide address counts are written at its end.
+// each up to its share. A relay that refuses the session ends the phase;
+// while "SMTP down" is on only one test mail goes out (watch). No marker:
+// a send phase cut by a kill holds nobody (design 3.16), as a hang there is
+// the relay's, and each mail has its own limit. The day's service-wide
+// address counts and "SMTP down" are written at its end.
 func (a *App) send(ctx context.Context) (err error) {
+	w := &watch{st: &a.run.SMTP, after: a.SMTPDownAfter, log: a.Log}
 	defer func() {
 		if ferr := a.shared.flush(); err == nil {
 			err = ferr
 		}
+		if w.changed {
+			if werr := a.writeRun(); err == nil {
+				err = werr
+			}
+		}
 	}()
 	var first error
-	m := core.NewMarker(ctx, a.StateDir, sendLimit)
-	defer m.Stop()
 	for _, t := range a.order {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || w.Blocked(a.Now()) {
 			break
 		}
 		if !a.pushed[t.Name] {
@@ -945,29 +995,29 @@ func (a *App) send(ctx context.Context) (err error) {
 		if err != nil {
 			return err
 		}
-		if err := m.Begin(t.Name); err != nil { // without its marker a hang would not be caught
-			if first == nil {
-				first = fmt.Errorf("%s: marker: %w", a.label(t), err)
-			}
-			continue
-		}
 		reply := t.Settings.ReplyTo
 		if reply == "" {
 			reply = t.Book.Sender
 		}
 		o := booking.Outbox{T: t.Book, Notice: t.Settings.NoticeAddress, ReplyTo: reply, BaseURL: a.BaseURL,
 			IDDomain: a.IDDomain, NoMail: a.NoMail, Store: store, Relay: a.Relay, DNS: a.DNS, Now: a.Now,
-			Budget: a.budget, Guard: a.shared}
+			Budget: a.budget, Guard: a.shared, Watch: w}
 		rep, err := o.Send(ctx, a.Now().Add(sendShare))
-		if merr := m.End(); merr != nil && first == nil {
-			first = fmt.Errorf("%s: marker: %w", a.label(t), merr)
-		}
 		if rep.Sent+rep.Unknown+rep.Ended+rep.Waiting > 0 {
 			fmt.Fprintf(a.Log, "anarchy core: %s: mails sent %d, unknown %d, ended %d (never-mail %d, past %d, stale %d, address cap %d), over budget %d\n",
 				a.label(t), rep.Sent, rep.Unknown, rep.Ended, rep.NoMail, rep.Past, rep.Stale, rep.AddressCap, rep.Waiting)
 		}
 		for _, al := range rep.Alerts {
 			fmt.Fprintf(a.Log, "anarchy core: %s: alert %s\n", a.label(t), al)
+		}
+		if st := a.states[t.Name]; rep.Panics > 0 && st != nil {
+			// A panic while one of its mails was built counts against the
+			// tenant (design 3.16); it is no failed turn, so no clock.
+			if a.failing(t, st, "a panic while one of its mails was built") {
+				if serr := a.saveState(t, st); serr != nil && first == nil {
+					first = fmt.Errorf("%s: state: %w", a.label(t), serr)
+				}
+			}
 		}
 		if errors.Is(err, booking.ErrRelay) {
 			return err
