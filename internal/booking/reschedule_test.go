@@ -183,7 +183,7 @@ func TestMove(t *testing.T) {
 }
 
 // Tokens: a token of another purpose on the reschedule route (cancel,
-// host-cancel, confirm), a forged MAC, another request's token and a
+// host-cancel, confirm), a forged MAC, another tenant's key, another request's token and a
 // generation too old are dropped silently; a link of an older generation
 // (up to 3 back) gets "use your latest mail", once a day; the last move
 // repeated with its link (one back, same slot) is dropped silently.
@@ -195,10 +195,13 @@ func TestMoveToken(t *testing.T) {
 	bad := []core.Pending{g.moveEntry(t, r, keys.Cancel, 0, slotB), g.moveEntry(t, r, keys.HostCancel, 0, slotB),
 		g.moveEntry(t, r, keys.Confirm, 0, slotB), g.moveEntry(t, other, keys.Reschedule, 0, slotB)}
 	forged, _ := keys.Token(append(append([]byte{}, tk...), 1)[1:], r.ID, keys.Reschedule, 0)
-	bad = append(bad, g.entry(syncapi.Entry{Type: syncapi.TypeReschedule, Token: forged, Slot: slotB}))
+	bobKey, _ := g.m.T.Masters.TenantKey(r.Epoch, "bob-222222") // another tenant's key, same master and epoch
+	bob, _ := keys.Token(bobKey, r.ID, keys.Reschedule, 0)
+	bad = append(bad, g.entry(syncapi.Entry{Type: syncapi.TypeReschedule, Token: forged, Slot: slotB}),
+		g.entry(syncapi.Entry{Type: syncapi.TypeReschedule, Token: bob, Slot: slotB}))
 	bad[3].Entry.Token = r.ID + bad[3].Entry.Token[36:] // other's MAC with r's ID
 	rep := g.turn(t, bad...)
-	if rep.Dropped["token"] != 5 || rep.Moved != 0 || len(c.ifMatch) != 0 {
+	if rep.Dropped["token"] != 6 || rep.Moved != 0 || len(c.ifMatch) != 0 {
 		t.Fatalf("wrong tokens: %+v, PUTs %v", rep, c.ifMatch)
 	}
 	if got := g.byEmail(t, "guest@example.net"); got.d.MoveTries != nil || len(got.d.Mails) != 3 {

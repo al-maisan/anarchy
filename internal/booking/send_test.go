@@ -298,6 +298,26 @@ func TestSendRetry(t *testing.T) {
 	}
 }
 
+// A follow-up mail whose session was refused (4xx) stays due and goes out
+// in the next send phase, once (design 6, "Mail": follow-up mail retried).
+func TestSendBookedRetry(t *testing.T) {
+	g := newRig(t)
+	r := g.request(t, "guest@example.net", slotA)
+	g.turn(t, g.confirmEntry(t, r))
+	relay := &fakeRelay{outs: []mail.Outcome{mail.Retry}}
+	if _, err := g.outbox(t, relay, fakeDNS{}).Send(context.Background(), g.now.Add(time.Minute)); err != ErrRelay || len(relay.mails) != 1 {
+		t.Fatalf("err %v, %d mails", err, len(relay.mails))
+	}
+	if r = g.byEmail(t, "guest@example.net"); r.d.Mails[MailBooked] != "due" || r.d.Mails[MailNotice] != "due" {
+		t.Fatalf("after the refusal: %v", r.d.Mails)
+	}
+	relay = &fakeRelay{}
+	g.send(t, g.outbox(t, relay, fakeDNS{}))
+	if r = g.byEmail(t, "guest@example.net"); len(relay.mails) != 2 || r.d.Mails[MailBooked] != "sent" || r.d.Mails[MailNotice] != "sent" {
+		t.Errorf("next phase: %d mails, %v", len(relay.mails), r.d.Mails)
+	}
+}
+
 // A confirm mail still unsent 10 minutes after intake ends its request; a
 // replaced request's confirm mail never goes out.
 func TestConfirmMailLate(t *testing.T) {

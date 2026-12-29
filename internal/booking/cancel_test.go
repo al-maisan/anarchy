@@ -176,7 +176,9 @@ func TestCancelRefused(t *testing.T) {
 	forged, _ := keys.Token(otherKey, r.ID, keys.Cancel, 0)
 	unknownID, _ := keys.NewRequestID()
 	unknown, _ := keys.Token(tk, unknownID, keys.Cancel, 0)
-	for tok, reason := range map[string]string{conf: "token", resch: "token", forged: "token", unknown: "unknown_id", "x": "unknown_id"} {
+	bobKey, _ := g.m.T.Masters.TenantKey(r.Epoch, "bob-222222") // another tenant's key, same master and epoch
+	bob, _ := keys.Token(bobKey, r.ID, keys.Cancel, 0)
+	for tok, reason := range map[string]string{conf: "token", resch: "token", forged: "token", bob: "token", unknown: "unknown_id", "x": "unknown_id"} {
 		rep := g.turn(t, g.entry(syncapi.Entry{Type: syncapi.TypeCancel, Token: tok}))
 		if rep.Dropped[reason] != 1 || len(rep.Dropped) != 1 || rep.Cancelled != 0 {
 			t.Errorf("token %.20q: %+v, want %s", tok, rep, reason)

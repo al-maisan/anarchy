@@ -20,9 +20,27 @@ func TestProbeOK(t *testing.T) {
 	if out.String() != "anarchy-provision: live probe: ok\n" || f.itemCount() != 0 || mustRead(t, e.usersPath(t)) != before {
 		t.Errorf("output %q, items %d", out.String(), f.itemCount())
 	}
+	// The read checks send only PROPFIND with depth 0 (design 3.17); the
+	// probe user writes only its probe item: into the tenant's bookings (the
+	// write probe, answered 403, also into the calendar of every other
+	// login) and in its own control collection.
+	for _, r := range f.reqs {
+		u, m, p, d := splitReq(r)
+		if u != ProbeUser || m == "PROPFIND" && d == "0" ||
+			m == "PUT" && (p == "anna-k7q2x9/bookings/"+probe.Name || p == "operator_1/calendar/"+probe.Name) ||
+			p == ProbeUser+"/control" || p == ProbeUser+"/control/"+probe.Name {
+			continue
+		}
+		t.Errorf("probe request %q", r)
+	}
 	// A login with characters a URL must escape is probed too.
 	appendUsers(t, e, "john@example.org:"+hashOf(t, "j")+"\n")
 	must(t, e.Probe())
+}
+
+func splitReq(r string) (user, method, path, depth string) {
+	f := strings.SplitN(r, " ", 4)
+	return f[0], f[1], f[2], f[3]
 }
 
 // Every way the probe must fail, each with its rule.
@@ -69,7 +87,7 @@ func TestProbeRefused(t *testing.T) {
 		}, "want 403, got 201", "deleting it failed (DELETE: status 500): delete it by hand"},
 		"write-only rule": {func(t *testing.T, e *Env, f *fakeRadicale) {
 			f.rights = func(u, c string) (string, bool) { return "w", u == ProbeUser && c == "operator_1/calendar" }
-		}, "want 403, got 201", "deleting it failed (GET: status 403): delete it by hand"},
+		}, "want 403, got 201", "could write operator_1/calendar/anarchy-probe.ics (removed again)"},
 		"positive control": {func(t *testing.T, e *Env, f *fakeRadicale) {
 			f.rights = func(u, c string) (string, bool) { return "", u == ProbeUser && c == ProbeUser+"/control" }
 		}, "positive control: PROPFIND anarchy_probe/control/ as anarchy_probe: status 403", ""},

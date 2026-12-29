@@ -204,10 +204,12 @@ var ifNone = map[string]string{"If-None-Match": "*", "Content-Type": "text/calen
 
 // writeProbe PUTs the probe item into segs: only 403 is good. A 2xx or a
 // 412 (the probe user may write there and an old item exists) means the
-// item is removed again (GET for the ETag, DELETE), an alert is raised and
-// the probe fails.
+// item is removed again, an alert is raised and the probe fails. An item
+// the probe created itself (2xx to If-None-Match: *) is deleted with the
+// ETag of that PUT, so a rule that lets the probe user write but not read
+// does not leave it behind.
 func (e *Env) writeProbe(ctx context.Context, p *dav, segs []string) error {
-	code, _, _, err := p.c.Request(ctx, http.MethodPut, item(segs), false, probe.Object(), ifNone)
+	code, etag, _, err := p.c.Request(ctx, http.MethodPut, item(segs), false, probe.Object(), ifNone)
 	if err != nil {
 		return err
 	}
@@ -218,7 +220,10 @@ func (e *Env) writeProbe(ctx context.Context, p *dav, segs []string) error {
 	if code/100 != 2 && code != http.StatusPreconditionFailed {
 		return fmt.Errorf("PUT %s as the probe user: want 403, got %d", path, code)
 	}
-	switch derr := p.remove(ctx, segs); {
+	if code/100 != 2 {
+		etag = "" // an old item: only GET tells whether it is ours
+	}
+	switch derr := p.remove(ctx, segs, etag); {
 	case errors.Is(derr, errNotOurs):
 		fmt.Fprintf(e.Log, "anarchy-provision: alert probe_write: the probe user could write %s, which holds an item that is not anarchy's probe: kept; fix the rights rule\n", path)
 	case derr != nil:
@@ -232,19 +237,23 @@ func (e *Env) writeProbe(ctx context.Context, p *dav, segs []string) error {
 // errNotOurs: an item under the probe's name that is not anarchy's probe.
 var errNotOurs = errors.New(probe.Name + " is not anarchy's probe")
 
-// remove deletes the probe item in segs: GET for its ETag, DELETE with it,
-// and only when it is anarchy's probe (a 412 may be someone else's item).
-func (p *dav) remove(ctx context.Context, segs []string) error {
-	code, etag, body, err := p.c.Request(ctx, http.MethodGet, item(segs), false, "", nil)
-	switch {
-	case err != nil:
-		return err
-	case code != http.StatusOK || etag == "":
-		return fmt.Errorf("GET: status %d", code)
-	case !probe.Ours(body):
-		return errNotOurs
+// remove deletes the probe item in segs with If-Match: etag, the ETag of
+// the probe's own PUT; without one, a GET gives it, and the item is deleted
+// only when it is anarchy's probe (a 412 may be someone else's item).
+func (p *dav) remove(ctx context.Context, segs []string, etag string) error {
+	if etag == "" {
+		code, tag, body, err := p.c.Request(ctx, http.MethodGet, item(segs), false, "", nil)
+		switch {
+		case err != nil:
+			return err
+		case code != http.StatusOK || tag == "":
+			return fmt.Errorf("GET: status %d", code)
+		case !probe.Ours(body):
+			return errNotOurs
+		}
+		etag = tag
 	}
-	code, _, _, err = p.c.Request(ctx, http.MethodDelete, item(segs), false, "", map[string]string{"If-Match": etag})
+	code, _, _, err := p.c.Request(ctx, http.MethodDelete, item(segs), false, "", map[string]string{"If-Match": etag})
 	switch {
 	case err != nil:
 		return err
@@ -263,7 +272,7 @@ func (p *dav) control(ctx context.Context) error {
 	}
 	code, _, _, err := p.c.Request(ctx, http.MethodPut, item(segs), false, probe.Object(), ifNone)
 	if err == nil && code == http.StatusPreconditionFailed { // left by a crash
-		if err = p.remove(ctx, segs); err == nil {
+		if err = p.remove(ctx, segs, ""); err == nil {
 			code, _, _, err = p.c.Request(ctx, http.MethodPut, item(segs), false, probe.Object(), ifNone)
 		}
 	}
@@ -273,5 +282,5 @@ func (p *dav) control(ctx context.Context) error {
 	case code != http.StatusCreated:
 		return fmt.Errorf("PUT into its own collection: want 201, got %d", code)
 	}
-	return p.remove(ctx, segs)
+	return p.remove(ctx, segs, "")
 }

@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
-# The Radicale of the integration tests (design 6), installed with
-# `pip install --no-deps --require-hashes`. To raise the version, change the
-# radicale line and its hash (PyPI's sha256 of the wheel) and check its
-# Requires-Dist. pika and requests are left out on purpose: they serve only
+# The pins of Radicale 3.5.3 for the integration tests (design 6),
+# installed with `pip install --no-deps --require-hashes`. For another
+# version, copy this file to requirements-<version>.txt, change the radicale
+# line and its hash (PyPI's sha256 of the wheel), check its Requires-Dist,
+# and run with RADICALE_VERSION=<version>. pika and requests are left out on purpose: they serve only
 # the RabbitMQ hook and OAuth2 login, which the tests do not use. bcrypt
 # (no Requires-Dist) checks the bcrypt lines anarchy-provision writes; its
 # hashes are the x86_64 abi3 wheels of PyPI.

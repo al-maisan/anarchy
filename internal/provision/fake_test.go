@@ -46,6 +46,7 @@ type fakeRadicale struct {
 	// listDelay delays every listing.
 	listDelay time.Duration
 	srv       *httptest.Server
+	reqs      []string // "user METHOD path depth" of every authenticated request
 }
 
 func newFake(t *testing.T, users string) *fakeRadicale {
@@ -130,6 +131,7 @@ func (f *fakeRadicale) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reqs = append(f.reqs, user+" "+r.Method+" "+path+" "+r.Header.Get("Depth"))
 	if !strings.HasPrefix(user, "svc_") && strings.Contains(f.rule(user, user), "W") {
 		f.colls[user] = true // the principal, at the first login
 	}
@@ -186,6 +188,7 @@ func (f *fakeRadicale) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case !f.colls[coll]:
 			w.WriteHeader(http.StatusConflict)
 		case r.Header.Get("If-None-Match") == "*" && f.items[path] != "":
+			w.Header().Set("ETag", f.items[path]) // a server may name the old item's ETag
 			w.WriteHeader(http.StatusPreconditionFailed)
 		default:
 			f.n++

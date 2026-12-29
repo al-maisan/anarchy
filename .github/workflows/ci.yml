@@ -204,8 +204,9 @@ jobs:
           path: ${{ runner.temp }}/bin/caddy
           key: ${{ steps.caddy.outputs.cache-primary-key }}
 
-  # Integration tests against a throwaway Radicale (design 6): the pinned
-  # version (scripts/radicale/requirements.txt, installed by hash), the
+  # Integration tests against a throwaway Radicale (design 6): each version
+  # of the matrix (scripts/radicale/requirements-<version>.txt, installed by
+  # hash; a version counts as supported only after this set passed), the
   # shipped rights file, synthetic users, 127.0.0.1 only. No secret. Then
   # the CLI under the full sandbox (#22): scripts/cli-sandbox-test.sh
   # installs the examples on the runner and runs `anarchyctl check` as root
@@ -213,6 +214,9 @@ jobs:
   radicale:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
+    strategy:
+      matrix:
+        version: ["3.5.3"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -230,7 +234,9 @@ jobs:
           restore-keys: go-${{ runner.os }}-
       - run: sudo apt-get install -y --no-install-recommends nftables
       - run: make build
-      - run: CLI_SANDBOX=1 make radicale
+      - run: CLI_SANDBOX=1 RADICALE_VERSION="$VERSION" make radicale
+        env:
+          VERSION: ${{ matrix.version }}
 
   # The web app in the runner's Chrome against a real anarchy-api (design
   # 3.2). Chrome's own sandbox needs user namespaces, which the runner's

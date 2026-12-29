@@ -522,7 +522,8 @@ func TestNewRequestRefused(t *testing.T) {
 	}
 }
 
-// Only a valid confirm token of this tenant and epoch confirms.
+// Only a valid confirm token of this tenant and epoch confirms: a token
+// for this request made with another tenant's key is dropped (design 6).
 func TestConfirmToken(t *testing.T) {
 	g := newRig(t)
 	r := g.request(t, "guest@example.net", slotA)
@@ -542,7 +543,9 @@ func TestConfirmToken(t *testing.T) {
 		c = 'B'
 	}
 	flip := good[:i] + string(c) + good[i+1:]
-	for tok, reason := range map[string]string{forged: "token", cancel: "token", flip: "token", unknown: "unknown_id", "x": "unknown_id", "": "unknown_id"} {
+	bobKey, _ := g.m.T.Masters.TenantKey(2, "bob-222222") // another tenant's key, same master and epoch
+	bob, _ := keys.Token(bobKey, r.ID, keys.Confirm, 0)
+	for tok, reason := range map[string]string{forged: "token", bob: "token", cancel: "token", flip: "token", unknown: "unknown_id", "x": "unknown_id", "": "unknown_id"} {
 		rep := g.turn(t, g.entry(syncapi.Entry{Type: syncapi.TypeConfirm, Token: tok}))
 		if rep.Dropped[reason] != 1 || len(rep.Dropped) != 1 || rep.Confirmed != 0 {
 			t.Errorf("token %q: %+v", tok, rep)

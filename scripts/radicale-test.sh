@@ -2,11 +2,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 #
 # Integration tests against a throwaway Radicale (design 6): the version
-# pinned in scripts/radicale/requirements.txt, the shipped rights file
+# RADICALE_VERSION (default 3.5.3; the one value to change to run the set
+# against another version), installed from its pins with hashes in
+# scripts/radicale/requirements-<version>.txt, the shipped rights file
 # examples/radicale/rights, synthetic users with a random password, storage
 # in a temp directory, listening on 127.0.0.1 only. Then runs the
 # TestRadicale* tests of internal/caldav, internal/booking,
-# internal/provision (the live probe) and cmd/anarchy (anarchy check) against it. htpasswd_encryption is autodetect, and the
+# internal/provision (the live probe) and cmd/anarchy (anarchy check) against it;
+# with ANARCHY_RADICALE_PYTHON the probe tests also start Radicales of their
+# own with wrong rights files. htpasswd_encryption is autodetect, and the
 # operator's line is bcrypt from the start: Radicale 3.5.3 checks bcrypt
 # lines under autodetect only when one was there at its start (else 500),
 # and anarchy-provision writes bcrypt lines. CLI_SANDBOX=1 (GitHub-hosted
@@ -15,7 +19,7 @@
 # against the same Radicale.
 #
 # RADICALE_PYTHON=<python with radicale installed> uses that Radicale (it
-# must be the pinned version); else a venv is made in the temp directory and
+# must be RADICALE_VERSION); else a venv is made in the temp directory and
 # the pinned wheels are installed with their hashes (needs network).
 # RADICALE_PORT is the port (default: a free port picked at start, so runs
 # in parallel do not meet). A port that already answers is refused, and the
@@ -25,9 +29,12 @@ set -eu
 cd "$(dirname "$0")/.."
 repo=$(pwd)
 port=${RADICALE_PORT:-}
-req=scripts/radicale/requirements.txt
-want=$(sed -n 's/^radicale==\([^ ]*\) .*/\1/p' "$req")
-[ -n "$want" ] || { echo "radicale-test: no radicale pin in $req" >&2; exit 1; }
+want=${RADICALE_VERSION:-3.5.3}
+# A version only, so it cannot name another file.
+printf '%s\n' "$want" | grep -Eqx '[0-9]+(\.[0-9]+){1,3}' || { echo "radicale-test: bad RADICALE_VERSION" >&2; exit 1; }
+req=scripts/radicale/requirements-$want.txt
+[ -f "$req" ] || { echo "radicale-test: no $req: add the pins of Radicale $want with their hashes" >&2; exit 1; }
+[ "$(sed -n 's/^radicale==\([^ ]*\) .*/\1/p' "$req")" = "$want" ] || { echo "radicale-test: $req does not pin radicale==$want" >&2; exit 1; }
 
 tmp=$(mktemp -d)
 pid=
@@ -111,7 +118,7 @@ done
 echo "radicale-test: Radicale $got on 127.0.0.1:$port"
 
 ANARCHY_RADICALE_URL="http://127.0.0.1:$port" ANARCHY_RADICALE_PASSWORD="$pw" ANARCHY_RADICALE_USERS="$users" \
-	ANARCHY_RADICALE_STORAGE="$tmp/collections" go test -race -count=1 -v -run '^TestRadicale' ./internal/caldav/ ./internal/booking/ ./internal/provision/ ./cmd/anarchy/
+	ANARCHY_RADICALE_STORAGE="$tmp/collections" ANARCHY_RADICALE_PYTHON="$py" go test -race -count=1 -v -run '^TestRadicale' ./internal/caldav/ ./internal/booking/ ./internal/provision/ ./cmd/anarchy/
 if [ "${CLI_SANDBOX:-0}" = 1 ]; then
 	sudo chown root:root /etc/radicale
 	ANARCHY_RADICALE_URL="http://127.0.0.1:$port" ANARCHY_RADICALE_PASSWORD="$pw" ANARCHY_RADICALE_USERS="$users" scripts/cli-sandbox-test.sh
